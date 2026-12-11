@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  echo "Error: build-app.sh must be run on macOS (detected $(uname -s))."
+  exit 1
+fi
+
+INSTALL_TO_APPS=false
+for arg in "$@"; do
+  case "$arg" in
+    --install) INSTALL_TO_APPS=true ;;
+  esac
+done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
+echo "⚒ Building AnvilMac (SwiftUI release binary)..."
+swift build -c release
+
+APP_DIR="$SCRIPT_DIR/build/Anvil.app"
+rm -rf "$APP_DIR"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+
+cp "$SCRIPT_DIR/.build/release/AnvilMac" "$APP_DIR/Contents/MacOS/AnvilMac"
+chmod +x "$APP_DIR/Contents/MacOS/AnvilMac"
+
+# Build native multi-resolution macOS AppIcon.icns from Resources/AppIcon.png
+ICON_SRC="$SCRIPT_DIR/Resources/AppIcon.png"
+if [[ -f "$ICON_SRC" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+  echo "Generating multi-resolution AppIcon.icns..."
+  ICONSET_DIR="$SCRIPT_DIR/build/AppIcon.iconset"
+  rm -rf "$ICONSET_DIR"
+  mkdir -p "$ICONSET_DIR"
+  sips -z 16 16     "$ICON_SRC" --out "$ICONSET_DIR/icon_16x16.png"      >/dev/null
+  sips -z 32 32     "$ICON_SRC" --out "$ICONSET_DIR/icon_16x16@2x.png"   >/dev/null
+  sips -z 32 32     "$ICON_SRC" --out "$ICONSET_DIR/icon_32x32.png"      >/dev/null
+  sips -z 64 64     "$ICON_SRC" --out "$ICONSET_DIR/icon_32x32@2x.png"   >/dev/null
+  sips -z 128 128   "$ICON_SRC" --out "$ICONSET_DIR/icon_128x128.png"    >/dev/null
+  sips -z 256 256   "$ICON_SRC" --out "$ICONSET_DIR/icon_128x128@2x.png" >/dev/null
+  sips -z 256 256   "$ICON_SRC" --out "$ICONSET_DIR/icon_256x256.png"    >/dev/null
+  sips -z 512 512   "$ICON_SRC" --out "$ICONSET_DIR/icon_256x256@2x.png" >/dev/null
+  sips -z 512 512   "$ICON_SRC" --out "$ICONSET_DIR/icon_512x512.png"    >/dev/null
+  cp "$ICON_SRC"                      "$ICONSET_DIR/icon_512x512@2x.png"
+  iconutil -c icns "$ICONSET_DIR" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
+  rm -rf "$ICONSET_DIR"
+fi
+
+ANVIL_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+NODE_BIN="$(command -v node || true)"
+CLI_SCRIPT="$ANVIL_ROOT/dist/cli.js"
+
+cat > "$APP_DIR/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Anvil</string>
+  <key>CFBundleDisplayName</key>
+  <string>Anvil</string>
+  <key>CFBundleIdentifier</key>
+  <string>dev.anvil.mac</string>
+  <key>CFBundleVersion</key>
+  <string>0.3.1</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.3.1</string>
+  <key>CFBundleExecutable</key>
+  <string>AnvilMac</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>AnvilNodePath</key>
+  <string>${NODE_BIN}</string>
+  <key>AnvilCliScript</key>
+  <string>${CLI_SCRIPT}</string>
+</dict>
+</plist>
+EOF
+
+echo "✅ Built native macOS bundle: $APP_DIR"
+
+if [[ "$INSTALL_TO_APPS" == "true" ]]; then
+  if pgrep -x "AnvilMac" >/dev/null 2>&1; then
+    echo "Stopping running Anvil.app for clean in-place upgrade..."
+    osascript -e 'tell application "Anvil" to quit' >/dev/null 2>&1 || pkill -x "AnvilMac" || true
+    sleep 1
+  fi
+
+  TARGET_APP="/Applications/Anvil.app"
+  STAGING_APP="/Applications/.Anvil.app.new"
+  rm -rf "$STAGING_APP"
+  cp -R "$APP_DIR" "$STAGING_APP"
+  rm -rf "$TARGET_APP"
+  mv "$STAGING_APP" "$TARGET_APP"
+  # Touch bundle so macOS Finder/Dock refreshes the icon cache immediately
+  touch "$TARGET_APP"
+  echo "✅ Updated $TARGET_APP in place! Launch with: open /Applications/Anvil.app"
+else
+  echo "Launch with: open \"$APP_DIR\""
+  echo "Or install/update /Applications in place: ./build-app.sh --install"
+fi

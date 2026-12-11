@@ -1,0 +1,82 @@
+{
+  // Primary model: "<provider>/<model>" or any alias defined below
+  "defaultModel": "anthropic/claude-sonnet-4-5",
+  "defaultAgent": "build",
+
+  // Per-role model routing (omp-style): cut costs by routing subagents & compaction to `smol`
+  "roles": {
+    "default": "anthropic/claude-sonnet-4-5",
+    "plan": "anthropic/claude-opus-4-6",
+    "smol": "anthropic/claude-3-5-haiku-latest",
+    "slow": "anthropic/claude-opus-4-6"
+  },
+
+  // Automatic failover chain on 429 / 5xx / network errors
+  "fallbacks": [
+    "openrouter/anthropic/claude-sonnet-4.5",
+    "openai/gpt-4.1",
+    "ollama/qwen2.5-coder:14b"
+  ],
+
+  // Short model aliases usable via `/model fast` or `anvil -m local`
+  "aliases": {
+    "fast": "anthropic/claude-3-5-haiku-latest",
+    "smart": "anthropic/claude-sonnet-4-5",
+    "opus": "anthropic/claude-opus-4-6",
+    "local": "ollama/qwen2.5-coder:14b"
+  },
+
+  "autoCompactThreshold": 0.85,
+  "deferMcpTools": "auto",      // "auto" defers MCP schemas behind `tool_search` when > deferToolsThreshold
+  "deferToolsThreshold": 12,
+  "useNativePty": true,         // Uses Rust `anvil-core` native PTY when built (falls back cleanly to bash)
+  "showThinking": true,
+
+  // Custom & built-in provider overrides (supports ${ENV_VAR} and ${ENV_VAR:-default})
+  "providers": {
+    "ollama": {
+      "baseUrl": "${OLLAMA_HOST:-http://127.0.0.1:11434}/v1"
+    },
+    "my-gateway": {
+      "name": "Internal LLM Gateway",
+      "api": "openai-compatible",
+      "baseUrl": "https://llm.internal.example.com/v1",
+      "apiKey": "${INTERNAL_LLM_TOKEN}",
+      "headers": {
+        "X-Team": "platform"
+      },
+      "defaultModel": "qwen3-coder-480b",
+      "models": {
+        "qwen3-coder-480b": {
+          "contextWindow": 256000,
+          "supportsThinking": true
+        }
+      }
+    }
+  },
+
+  // MCP servers: supports stdio, Streamable HTTP, SSE, and auto (HTTP -> SSE fallback)
+  "mcpServers": {
+    "filesystem": {
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+      "autoApprove": ["read_file", "list_directory"]
+    },
+    "remote-docs": {
+      "transport": "auto",
+      "url": "https://mcp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${MCP_DOCS_TOKEN}"
+      },
+      "enabled": false
+    }
+  },
+
+  // Granular allow / ask / deny rules evaluated top-to-bottom
+  "permissions": [
+    { "tool": "bash", "pattern": "npm test*", "action": "allow" },
+    { "tool": "bash", "pattern": "git push --force*", "action": "deny", "reason": "Force push blocked by policy" },
+    { "tool": "mcp:filesystem:*", "action": "allow" }
+  ]
+}

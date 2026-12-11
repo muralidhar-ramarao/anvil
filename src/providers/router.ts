@@ -1,0 +1,347 @@
+import { BUILTIN_MODEL_CATALOG } from "../config/defaults.js";
+import type {
+  AnvilConfig,
+  ModelCallParams,
+  ModelInfo,
+  ModelProvider,
+  ProviderConfig,
+  StreamEvent,
+  TokenUsage,
+} from "../types.js";
+import { AnthropicProvider } from "./anthropic.js";
+import { GeminiProvider } from "./gemini.js";
+import { OpenAICompatibleProvider } from "./openai-compatible.js";
+
+export interface ResolvedModel {
+  providerId: string;
+  modelId: string;
+  spec: string;
+  providerConfig: ProviderConfig;
+  adapter: ModelProvider;
+  info: ModelInfo;
+}
+
+export interface FallbackNotice {
+  from: string;
+  to: string;
+  reason: string;
+}
+
+export class ModelRouter {
+  private readonly adapters = new Map<string, ModelProvider>();
+  private readonly customProviders = new Map<string, ModelProvider>();
+
+  constructor(private config: AnvilConfig) {
+    const anthropic = new AnthropicProvider();
+    const openaiCompat = new OpenAICompatibleProvider();
+    const gemini = new GeminiProvider();
+
+    this.adapters.set("anthropic", anthropic);
+    this.adapters.set("openai-compatible", openaiCompat);
+    this.adapters.set("gemini", gemini);
+  }
+
+  updateConfig(config: AnvilConfig): void {
+    this.config = config;
+  }
+
+  registerProvider(provider: ModelProvider, providerConfig?: Partial<ProviderConfig>): void {
+    this.customProviders.set(provider.id, provider);
+    if (!this.config.providers[provider.id]) {
+      this.config.providers[provider.id] = {
+        id: provider.id,
+        name: provider.name,
+        api: "custom",
+        ...providerConfig,
+      };
+    }
+  }
+
+  /**
+   * Resolves aliases (e.g. "fast") or "provider/model" specs (including OpenRouter nested paths like "openrouter/anthropic/claude-sonnet-4.5").
+   */
+  resolveSpec(specInput: string): ResolvedModel {
+    const aliased = this.config.aliases[specInput] ?? specInput;
+    let providerId: string;
+    let modelId: string;
+
+    const firstSlash = aliased.indexOf("/");
+    if (firstSlash !== -1) {
+      const candidateProvider = aliased.slice(0, firstSlash);
+      if (
+        this.config.providers[candidateProvider] ||
+        this.customProviders.has(candidateProvider)
+      ) {
+        providerId = candidateProvider;
+        modelId = aliased.slice(firstSlash + 1);
+      } else {
+        // Default to openrouter if it looks like "vendor/model" without a known provider prefix,
+        // otherwise fall back to default provider
+        const defaultProvider = this.config.defaultModel.split("/")[0] || "openai";
+        providerId = this.config.providers.openrouter ? "openrouter" : defaultProvider;
+        modelId = aliased;
+      }
+    } else {
+      // Bare model name: check catalog first, otherwise use default provider
+      const catalogHit = BUILTIN_MODEL_CATALOG.find((m) => m.id === aliased);
+      providerId =
+        catalogHit?.provider ??
+        (this.config.defaultModel.includes("/")
+          ? this.config.defaultModel.split("/")[0]
+          : "anthropic");
+      modelId = aliased;
+    }
+
+    const providerConfig: ProviderConfig = this.config.providers[providerId] ?? {
+      id: providerId,
+      name: providerId,
+      api: this.customProviders.has(providerId) ? "custom" : "openai-compatible",
+    };
+
+    const adapter =
+      this.customProviders.get(providerId) ??
+      this.adapters.get(providerConfig.api) ??
+      this.adapters.get("openai-compatible")!;
+
+    const info = this.getModelInfo(providerId, modelId, providerConfig);
+
+    return {
+      providerId,
+      modelId,
+      spec: `${providerId}/${modelId}`,
+      providerConfig,
+      adapter,
+      info,
+    };
+  }
+
+  getModelInfo(
+    providerId: string,
+    modelId: string,
+    providerConfig?: ProviderConfig
+  ): ModelInfo {
+    const base = BUILTIN_MODEL_CATALOG.find(
+      (m) => m.provider === providerId && m.id === modelId
+    ) ??
+      BUILTIN_MODEL_CATALOG.find((m) => m.id === modelId) ?? {
+        id: modelId,
+        provider: providerId,
+        name: modelId,
+        contextWindow: 128_000,
+        maxOutputTokens: 16_384,
+        supportsTools: true,
+      };
+
+    const customMeta = providerConfig?.models?.[modelId];
+    return {
+      ...base,
+      ...(customMeta ?? {}),
+      id: modelId,
+      provider: providerId,
+    };
+  }
+
+  estimateCost(modelInfo: ModelInfo, usage: TokenUsage): number {
+    if (
+      modelInfo.inputCostPerMillion === undefined ||
+      modelInfo.outputCostPerMillion === undefined
+    ) {
+      return 0;
+    }
+    const inputCost = (usage.inputTokens / 1_000_000) * modelInfo.inputCostPerMillion;
+    const outputCost = (usage.outputTokens / 1_000_000) * modelInfo.outputCostPerMillion;
+    const cacheReadCost =
+      ((usage.cacheReadTokens ?? 0) / 1_000_000) * modelInfo.inputCostPerMillion * 0.1;
+    return Number((inputCost + outputCost + cacheReadCost).toFixed(6));
+  }
+
+  /**
+   * Streams a completion with automatic retry (for transient errors) and fallback chain failover.
+   */
+  async *streamWithFallback(
+    primarySpec: string,
+    params: Omit<ModelCallParams, "model" | "provider">,
+    options?: {
+      fallbacks?: string[];
+      maxRetriesPerModel?: number;
+      onFallback?: (notice: FallbackNotice) => void;
+    }
+  ): AsyncGenerator<StreamEvent & { resolvedSpec?: string }> {
+    const chain = [primarySpec, ...(options?.fallbacks ?? this.config.fallbacks)];
+    const uniqueChain = [...new Set(chain)];
+    const maxRetries = options?.maxRetriesPerModel ?? 2;
+
+    let lastError: Error | undefined;
+
+    for (let cIdx = 0; cIdx < uniqueChain.length; cIdx++) {
+      const spec = uniqueChain[cIdx];
+      const resolved = this.resolveSpec(spec);
+
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        if (params.signal?.aborted) {
+          yield {
+            type: "error",
+            error: new Error("Request aborted"),
+            retryable: false,
+          };
+          return;
+        }
+
+        let yieldedAnyContent = false;
+        let retryableError: Error | undefined;
+        let fatalError: Error | undefined;
+
+        const callParams: ModelCallParams = {
+          ...params,
+          model: resolved.modelId,
+          provider: resolved.providerId,
+        };
+
+        for await (const ev of resolved.adapter.stream(callParams, resolved.providerConfig)) {
+          if (
+            ev.type === "text_delta" ||
+            ev.type === "thinking_delta" ||
+            ev.type === "tool_call_start"
+          ) {
+            yieldedAnyContent = true;
+          }
+
+          if (ev.type === "usage") {
+            const costUsd = this.estimateCost(resolved.info, ev.usage);
+            yield {
+              type: "usage",
+              usage: { ...ev.usage, costUsd },
+              resolvedSpec: resolved.spec,
+            };
+            continue;
+          }
+
+          if (ev.type === "error") {
+            if (!yieldedAnyContent && ev.retryable) {
+              retryableError = ev.error;
+              break;
+            } else {
+              fatalError = ev.error;
+              break;
+            }
+          }
+
+          yield { ...ev, resolvedSpec: resolved.spec };
+          if (ev.type === "done") return;
+        }
+
+        if (retryableError) {
+          lastError = retryableError;
+          if (attempt < maxRetries) {
+            const delayMs = Math.min(800 * Math.pow(2, attempt), 5000);
+            await sleep(delayMs, params.signal);
+            continue;
+          }
+          // Exhausted retries for this model -> move to fallback if available
+          break;
+        }
+
+        if (fatalError) {
+          lastError = fatalError;
+          // If no content was emitted and we have another model in fallback chain, try it!
+          if (!yieldedAnyContent && cIdx < uniqueChain.length - 1) {
+            break;
+          }
+          yield { type: "error", error: fatalError, retryable: false };
+          return;
+        }
+
+        // Stream ended cleanly
+        return;
+      }
+
+      if (cIdx < uniqueChain.length - 1 && options?.onFallback) {
+        options.onFallback({
+          from: spec,
+          to: uniqueChain[cIdx + 1],
+          reason: lastError?.message ?? "Unknown error",
+        });
+      }
+    }
+
+    yield {
+      type: "error",
+      error: lastError ?? new Error("All models in provider chain failed"),
+      retryable: false,
+    };
+  }
+
+  /**
+   * Lists all known models (built-in catalog + config custom models + live discovery from local/configured providers).
+   */
+  async discoverModels(includeLive = true): Promise<ModelInfo[]> {
+    const models = new Map<string, ModelInfo>();
+
+    for (const m of BUILTIN_MODEL_CATALOG) {
+      models.set(`${m.provider}/${m.id}`, m);
+    }
+
+    // Add config-defined custom models
+    for (const [providerId, pConf] of Object.entries(this.config.providers)) {
+      if (pConf.enabled === false) continue;
+      if (pConf.defaultModel && !models.has(`${providerId}/${pConf.defaultModel}`)) {
+        models.set(`${providerId}/${pConf.defaultModel}`, {
+          id: pConf.defaultModel,
+          provider: providerId,
+          name: pConf.defaultModel,
+          contextWindow: 128_000,
+          maxOutputTokens: 16_384,
+          supportsTools: true,
+        });
+      }
+      for (const [mId, meta] of Object.entries(pConf.models ?? {})) {
+        models.set(`${providerId}/${mId}`, {
+          id: mId,
+          provider: providerId,
+          name: meta.name ?? mId,
+          contextWindow: meta.contextWindow ?? 128_000,
+          maxOutputTokens: meta.maxOutputTokens ?? 16_384,
+          supportsTools: meta.supportsTools ?? true,
+          supportsThinking: meta.supportsThinking,
+          supportsVision: meta.supportsVision,
+          inputCostPerMillion: meta.inputCostPerMillion,
+          outputCostPerMillion: meta.outputCostPerMillion,
+        });
+      }
+    }
+
+    if (includeLive) {
+      const checks = Object.values(this.config.providers)
+        .filter((p) => p.enabled !== false)
+        .map(async (pConf) => {
+          const adapter =
+            this.customProviders.get(pConf.id) ?? this.adapters.get(pConf.api);
+          if (!adapter?.listModels) return;
+          const discovered = await adapter.listModels(pConf).catch(() => []);
+          for (const m of discovered) {
+            const key = `${m.provider}/${m.id}`;
+            if (!models.has(key)) {
+              models.set(key, m);
+            }
+          }
+        });
+      await Promise.allSettled(checks);
+    }
+
+    return Array.from(models.values());
+  }
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+  });
+}
