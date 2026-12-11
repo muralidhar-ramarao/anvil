@@ -1,6 +1,6 @@
-# ⚒ Anvil v0.3.0 — Hybrid TypeScript + Rust Local Agentic Harness (+ Native macOS App)
+# ⚒ Anvil v0.3.1 — Hybrid TypeScript + Rust Local Agentic Harness (+ Native macOS App)
 
-Anvil is a local-first, extensible agentic coding harness combining **OpenCode's interactive workflow**, **Pi's zero-build TypeScript extensibility**, and a **thin Rust native core (`native/anvil-core`)** modeled after `omp` and `pi-prime`.
+Anvil is a local-first, extensible agentic coding harness **inspired by OpenCode and Pi** and **generated using Antigravity**. It combines OpenCode's interactive workflow, Pi's zero-build TypeScript extensibility, a thin Rust native core (`native/anvil-core`) modeled after `omp` and `pi-prime`, and a native macOS SwiftUI desktop app.
 
 ## Hybrid Architecture
 
@@ -13,16 +13,23 @@ Anvil is a local-first, extensible agentic coding harness combining **OpenCode's
   - **Prompt-Cache Stability & Deferred MCP `tool_search`**: Byte-stable system prompt + deterministically sorted tool schemas keep provider prompt-cache hit rates high, while large MCP tool catalogs (>12 tools by default) lazy-load on demand via `tool_search`.
   - **Post-Compaction `session_recall`**: Stays hidden until `/compact` runs, then auto-activates BM25 search over pre-compaction JSONL nodes so the agent never loses exact errors or file paths.
   - **Per-Role Model Routing (`default` / `plan` / `smol` / `slow`)**: Route `explore` subagents & compaction to `roles.smol`, `PLAN` mode to `roles.plan`, and hard turns to `roles.slow` or `roles.default`.
-  - **Universal Model Router**: Native streaming for **Anthropic** (extended thinking + prompt caching), **OpenAI-compatible** (OpenAI, OpenRouter, Ollama, LM Studio, vLLM, DeepSeek, Groq, xAI, Together, custom gateways/headers), and **Google Gemini** — plus automatic **fallback chains** and live local model discovery (`Ctrl+M`).
+  - **Universal Model Router**: Native streaming for **Anthropic** (extended thinking + prompt caching), **OpenAI-compatible** (OpenAI, OpenRouter, Ollama/MLX, LM Studio, vLLM, `mlx_lm.server`, DeepSeek, Groq, xAI, Together, custom gateways/headers), and **Google Gemini** — plus automatic **fallback chains** and live local model discovery (`Ctrl+M`).
   - **Full MCP Client (`@modelcontextprotocol/sdk`)**: `stdio`, **Streamable HTTP**, and **SSE** (auto HTTP → SSE fallback), dynamic tools, `@mcp:<server>:<uri>` resources, `/mcp:<server>:<prompt>` prompts, `.mcp.json` compatibility, and live `/mcp reload`.
   - **Pi-Style Hot-Reloadable TypeScript Extensions**: Drop `.ts`/`.js` scripts in `.anvil/extensions/` or `~/.config/anvil/extensions/` (`jiti`, zero build step, `/reload`).
 
 ---
 
-## Quick Start (After Unzipping)
+## Installation
+
+### Prerequisites
+- **Required**: [Node.js](https://nodejs.org/) `>= 20` and `npm`
+- **Optional (Recommended)**: [Rust & Cargo](https://rustup.rs/) for the native PTY/search/BM25 core (without Rust, Anvil automatically runs with pure-TS fallbacks)
+- **Optional (macOS GUI)**: macOS 14+ with Xcode Command Line Tools (`xcode-select --install`)
+
+### 1. Install from Git (Recommended)
 
 ```bash
-git clone https://github.com/muralidhar-ramarao/anvil.git
+git clone https://github.com/<your-username>/anvil.git
 cd anvil
 
 # Inspect prerequisites first (optional dry-run)
@@ -35,7 +42,44 @@ cd anvil
 ./setup.sh --mac-app
 ```
 
-> **Note:** If you don't have Rust/Cargo installed on your machine yet, Anvil still runs completely out of the box using automatic pure-TS fallbacks (`js` indicator in the footer), and switches automatically to `rust` as soon as you run `npm run build:native`.
+Then initialize a starter config in any project and launch Anvil:
+
+```bash
+anvil init
+anvil
+```
+
+### 2. Updating In Place
+
+Pull the latest changes and re-run `./setup.sh` — your config (`~/.config/anvil/`), trusted workspaces, and sessions (`~/.local/share/anvil/`) are preserved, and `/Applications/Anvil.app` is updated atomically if already installed:
+
+```bash
+cd anvil
+git pull
+./setup.sh
+```
+
+### Useful `./setup.sh` Flags
+
+| Flag | Effect |
+|---|---|
+| `./setup.sh --check` | Check prerequisites only (no install or build) and print OS-specific install commands for anything missing |
+| `./setup.sh --mac-app` | Also build and install `/Applications/Anvil.app` on macOS |
+| `./setup.sh --skip-native` | Skip compiling the Rust native core (use pure-TS fallbacks) |
+| `./setup.sh --no-link` | Skip global `npm link` (invoke via `node dist/cli.js`) |
+
+<details>
+<summary>Alternative: Install from a Release Zip Archive</summary>
+
+```bash
+unzip -o anvil-code-v0.3.1.zip
+cd anvil
+./setup.sh            # or ./setup.sh --mac-app on macOS
+```
+
+</details>
+
+> **Note:** If Rust/Cargo isn't installed, Anvil runs out of the box using automatic pure-TS fallbacks (`js` indicator in the statusline), and switches automatically to `rust` as soon as you install Rust and re-run `./setup.sh` (or `npm run build:native`).
 
 ---
 
@@ -50,10 +94,23 @@ export OPENROUTER_API_KEY="sk-or-..."
 export DEEPSEEK_API_KEY="sk-..."
 export GROQ_API_KEY="gsk_..."
 
-# Local models (Ollama, LM Studio, vLLM) — no API key needed
+# Local models (Ollama — including Apple Silicon MLX models, LM Studio, vLLM)
 anvil -m ollama/qwen2.5-coder:14b
 anvil -m lmstudio/local-model
 ```
+
+> **Apple Silicon / MLX:** Any MLX-quantized model running in Ollama works directly via `ollama/<model>`. You can also point a custom OpenAI-compatible provider in `~/.config/anvil/anvil.jsonc` at `mlx_lm.server` (`http://127.0.0.1:8080/v1`) or LM Studio's MLX backend.
+
+---
+
+## Security & Workspace Trust
+
+Anvil enforces defense-in-depth protections by default when opening untrusted repositories:
+
+- **Workspace Trust**: Repo-local `.anvil/extensions/`, project `.mcp.json` / MCP `stdio` commands, and custom provider `baseUrl` overrides from project configs are **blocked** until you explicitly trust the directory via `/trust`, `anvil trust`, or `--trust` (stored in `~/.config/anvil/trusted-workspaces.json` with `0600` permissions).
+- **Shell Metacharacter Guard**: Allowlisted `bash` rules (e.g. `git status*`) automatically fall back to interactive approval if a command contains shell chaining or redirection operators (`;`, `&&`, `||`, `|`, `` ` ``, `$(`, `>`, `<`, newlines).
+- **Workspace Path Confinement & Sensitive Path Protection**: File operations outside the workspace require approval; high-risk host paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/anvil/extensions`, `/etc/shadow`, etc.) are denied even under `--yolo`.
+- **SSRF-Hardened `webfetch` & Secret Scrubbing**: `webfetch` blocks private/loopback/link-local/metadata IP ranges (including DNS rebinding and redirects) with a 2 MB response cap; child shells and `stdio` MCP servers automatically strip provider API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, etc.) from their environment.
 
 ---
 
@@ -65,7 +122,7 @@ Layered merge order (lowest → highest):
 3. `./.anvil/config.json` & `./anvil.json` (or `.jsonc`)
 4. `./.mcp.json` & `~/.config/anvil/mcp.json` (Claude/OpenCode compatible)
 5. Environment variables (`ANVIL_MODEL`, `ANVIL_AGENT`, `ANVIL_YOLO`, `OLLAMA_HOST`, etc.)
-6. CLI flags (`-m`, `-a`, `--yolo`, `--config`, `--mcp-config`)
+6. CLI flags (`-m`, `-a`, `--yolo`, `--trust`, `--config`, `--mcp-config`)
 
 Project instructions from `ANVIL.md`, `AGENTS.md`, `CLAUDE.md`, and `.anvil/rules/*.md` are loaded automatically. See [`examples/anvil.jsonc`](examples/anvil.jsonc).
 
@@ -88,6 +145,7 @@ Project instructions from `ANVIL.md`, `AGENTS.md`, `CLAUDE.md`, and `.anvil/rule
 - `/context` — Visual context-window breakdown (system prompt, tool schemas, messages, headroom)
 - `/statusline [full|compact|minimal|off]` — Inspect or customize bottom statusline (`cwd`, git branch, tokens, context bar, cost, `tok/s`, MCP, Rust/JS)
 - `/status` — Full session, model, native core, MCP, extension, and token summary
+- `/trust` / `/untrust` — Manage Workspace Trust for project extensions, MCP servers, and config overrides
 - `/compact [focus]` — Compact context (auto-activates `session_recall` BM25 search)
 - `/clear [all]` — Clear screen display (`/clear all` or `/reset` starts a fresh session)
 - `/model [spec|alias|role]` / `/models` / `/role [default|plan|smol|slow] [model]`
@@ -105,6 +163,7 @@ Project instructions from `ANVIL.md`, `AGENTS.md`, `CLAUDE.md`, and `.anvil/rule
 anvil -p "Explain the architecture of this repo"
 anvil --json --yolo "Run the test suite and fix any failures"
 anvil rpc --cwd .          # Headless NDJSON RPC daemon (powers macOS app & IDE frontends)
+anvil trust                # Trust current workspace (or `anvil untrust`)
 anvil models
 anvil mcp
 anvil native
@@ -114,12 +173,21 @@ anvil native
 
 ## Native macOS GUI App (`apps/AnvilMac/`)
 
-Anvil includes a native **macOS 14+ SwiftUI** desktop app (zero Electron) backed by `anvil rpc`:
+Anvil includes a native **macOS 14+ SwiftUI** desktop app (zero Electron, custom app icon) backed by `anvil rpc`:
 
 ```bash
-cd apps/AnvilMac
-./build-app.sh             # compiles SwiftUI release binary & bundles build/Anvil.app
-open build/Anvil.app       # or drag to /Applications
+# Recommended from repo root (builds CLI + Rust core + installs /Applications/Anvil.app):
+./setup.sh --mac-app
+open /Applications/Anvil.app
 ```
 
+`build-app.sh` automatically embeds the resolved Node.js and Anvil CLI paths into `Anvil.app`'s `Info.plist`, so launching from Finder or Spotlight works even when Node is managed by `nvm`, `fnm`, `mise`, `asdf`, `volta`, or Homebrew.
+
 See [`apps/AnvilMac/README.md`](apps/AnvilMac/README.md) and [`CHANGELOG.md`](CHANGELOG.md).
+
+---
+
+## Acknowledgements
+
+- **Inspired by** [OpenCode](https://github.com/anomalyco/opencode) and [Pi](https://github.com/badlogic/pi-mono) (along with hybrid native-core ideas from `omp` and `pi-prime`).
+- **Generated using** [Antigravity](https://antigravity.google).
