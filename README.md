@@ -22,25 +22,17 @@ Anvil is a local-first, extensible agentic coding harness combining **OpenCode's
 ## Quick Start (After Unzipping)
 
 ```bash
-unzip anvil-code-v0.2.0.zip
+git clone https://github.com/muralidhar-ramarao/anvil.git
 cd anvil
 
-# 1. Install Node.js dependencies (Node >= 20 required)
-npm install
+# Inspect prerequisites first (optional dry-run)
+./setup.sh --check
 
-# 2. Build TypeScript (and optionally compile the Rust native core for your OS)
-npm run build
-npm run build:native   # Optional (requires Rust/Cargo); works on Linux, macOS, Windows!
+# Install dependencies, build TS + Rust native core, and link `anvil` globally
+./setup.sh
 
-# 3. Verify Rust native core status
-node dist/cli.js native
-
-# 4. Link globally so `anvil` works in any repo
-npm link
-
-# 5. Initialize starter config + extension + custom agent & launch!
-anvil init
-anvil
+# On macOS (14+), build & install /Applications/Anvil.app too:
+./setup.sh --mac-app
 ```
 
 > **Note:** If you don't have Rust/Cargo installed on your machine yet, Anvil still runs completely out of the box using automatic pure-TS fallbacks (`js` indicator in the footer), and switches automatically to `rust` as soon as you run `npm run build:native`.
