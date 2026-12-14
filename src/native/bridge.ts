@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { scrubChildEnv } from "../security/env.js";
@@ -76,11 +77,14 @@ function findNativeBinary(): string | undefined {
   const ext = process.platform === "win32" ? ".exe" : "";
   const root = getPackageRoot();
 
+  const dataDir = process.env.ANVIL_DATA_DIR || path.join(os.homedir(), ".local", "share", "anvil");
   const candidates = [
     process.env.ANVIL_NATIVE_BIN,
+    path.join(root, "bin", `anvil-core${ext}`),
     path.join(root, "native", "anvil-core", "target", "release", `anvil-core${ext}`),
     path.join(root, "native", "anvil-core", "target", "debug", `anvil-core${ext}`),
-    path.join(root, "bin", `anvil-core${ext}`),
+    path.join(dataDir, "runtime", "bin", `anvil-core${ext}`),
+    path.join(dataDir, "bin", `anvil-core${ext}`),
   ].filter((p): p is string => Boolean(p));
 
   for (const cand of candidates) {

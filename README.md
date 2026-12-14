@@ -1,6 +1,6 @@
-# ⚒ Anvil v0.3.1 — Hybrid TypeScript + Rust Local Agentic Harness (+ Native macOS App)
+# ⚒ Anvil v0.4.0 — Hybrid TypeScript + Rust Local Agentic Harness (+ Native macOS App)
 
-Anvil is a local-first, extensible agentic coding harness **inspired by OpenCode and Pi** and **generated using Antigravity**. It combines OpenCode's interactive workflow, Pi's zero-build TypeScript extensibility, a thin Rust native core (`native/anvil-core`) modeled after `omp` and `pi-prime`, and a native macOS SwiftUI desktop app.
+Anvil is a local-first, extensible agentic coding harness **inspired by OpenCode and Pi** and **generated using Antigravity**. It combines OpenCode's interactive workflow, Pi's zero-build TypeScript extensibility, a thin Rust native core (`native/anvil-core`) modeled after `omp` and `pi-prime`, and a 3-column native macOS SwiftUI desktop app with built-in Agents & MCP managers.
 
 ## Hybrid Architecture
 
@@ -12,9 +12,10 @@ Anvil is a local-first, extensible agentic coding harness **inspired by OpenCode
   - **Hash-Anchored Edits (`hash_edit`)**: `read` emits `line:hash | code` (`42:a3f | ...`); `hash_edit` applies atomic multi-hunk replacements/insertions anchored by `line:hash`, preserving CRLF/LF and eliminating whitespace/`old_string not found` retry loops.
   - **Prompt-Cache Stability & Deferred MCP `tool_search`**: Byte-stable system prompt + deterministically sorted tool schemas keep provider prompt-cache hit rates high, while large MCP tool catalogs (>12 tools by default) lazy-load on demand via `tool_search`.
   - **Post-Compaction `session_recall`**: Stays hidden until `/compact` runs, then auto-activates BM25 search over pre-compaction JSONL nodes so the agent never loses exact errors or file paths.
-  - **Per-Role Model Routing (`default` / `plan` / `smol` / `slow`)**: Route `explore` subagents & compaction to `roles.smol`, `PLAN` mode to `roles.plan`, and hard turns to `roles.slow` or `roles.default`.
+  - **Per-Role Model Routing (`default` / `plan` / `smol` / `slow`) & Effort Levels (`off` / `low` / `medium` / `high`)**: Route `explore` subagents & compaction to `roles.smol`, `PLAN` mode to `roles.plan`, and tune reasoning budgets across Anthropic, Gemini, and OpenAI-compatible reasoning models.
   - **Universal Model Router**: Native streaming for **Anthropic** (extended thinking + prompt caching), **OpenAI-compatible** (OpenAI, OpenRouter, Ollama/MLX, LM Studio, vLLM, `mlx_lm.server`, DeepSeek, Groq, xAI, Together, custom gateways/headers), and **Google Gemini** — plus automatic **fallback chains** and live local model discovery (`Ctrl+M`).
-  - **Full MCP Client (`@modelcontextprotocol/sdk`)**: `stdio`, **Streamable HTTP**, and **SSE** (auto HTTP → SSE fallback), dynamic tools, `@mcp:<server>:<uri>` resources, `/mcp:<server>:<prompt>` prompts, `.mcp.json` compatibility, and live `/mcp reload`.
+  - **Full MCP Client (`@modelcontextprotocol/sdk`)**: `stdio`, **Streamable HTTP**, and **SSE** (auto HTTP → SSE fallback), dynamic tools, per-tool enable/disable (`disabledTools`), `@mcp:<server>:<uri>` resources, `/mcp:<server>:<prompt>` prompts, `.mcp.json` compatibility, dry-run connection testing, and live `/mcp reload`.
+  - **Shared `settings.json` (CLI + macOS GUI)**: `~/.config/anvil/settings.json` (global) and `.anvil/settings.json` (per-project) keep MCP server/tool toggles, agent toggles, and project permissions in sync between the CLI and `Anvil.app`.
   - **Pi-Style Hot-Reloadable TypeScript Extensions**: Drop `.ts`/`.js` scripts in `.anvil/extensions/` or `~/.config/anvil/extensions/` (`jiti`, zero build step, `/reload`).
 
 ---
@@ -35,12 +36,15 @@ cd anvil
 # Inspect prerequisites first (optional dry-run)
 ./setup.sh --check
 
-# Install dependencies, build TS + Rust native core, and link `anvil` globally
+# Build & install self-contained runtime (~/.local/share/anvil/runtime + ~/.local/bin/anvil)
+# (On macOS 14+, also prompts [Y/n] to install /Applications/Anvil.app and auto-updates it on future runs)
 ./setup.sh
 
-# On macOS (14+), build & install /Applications/Anvil.app too:
-./setup.sh --mac-app
+# Non-interactive install (auto-accepts defaults, including Anvil.app on macOS 14+):
+./setup.sh --yes
 ```
+
+Because `./setup.sh` installs a self-contained runtime into `~/.local/share/anvil/runtime` (including the compiled `bin/anvil-core` binary) and creates `~/.local/bin/anvil`, **you can safely delete the cloned or unzipped source folder afterwards** — `anvil`, `anvil-core`, and `/Applications/Anvil.app` will continue working independently.
 
 Then initialize a starter config in any project and launch Anvil:
 
@@ -49,9 +53,9 @@ anvil init
 anvil
 ```
 
-### 2. Updating In Place
+### 2. Updating In Place & Uninstalling
 
-Pull the latest changes and re-run `./setup.sh` — your config (`~/.config/anvil/`), trusted workspaces, and sessions (`~/.local/share/anvil/`) are preserved, and `/Applications/Anvil.app` is updated atomically if already installed:
+Download a new zip or pull the latest changes and re-run `./setup.sh` — the runtime (`~/.local/share/anvil/runtime`) and `/Applications/Anvil.app` are updated atomically while your config (`~/.config/anvil/`), trusted workspaces, and sessions (`~/.local/share/anvil/sessions/`) are preserved:
 
 ```bash
 cd anvil
@@ -59,27 +63,38 @@ git pull
 ./setup.sh
 ```
 
+To uninstall Anvil cleanly (while keeping your configs and session history):
+
+```bash
+./setup.sh --uninstall
+```
+
 ### Useful `./setup.sh` Flags
 
 | Flag | Effect |
 |---|---|
 | `./setup.sh --check` | Check prerequisites only (no install or build) and print OS-specific install commands for anything missing |
-| `./setup.sh --mac-app` | Also build and install `/Applications/Anvil.app` on macOS |
+| `./setup.sh -y` / `--yes` | Non-interactive mode — accept defaults without prompting (installs `Anvil.app` on macOS 14+ if Swift is available) |
+| `./setup.sh --mac-app` | Always build and install/update `/Applications/Anvil.app` on macOS without prompting |
+| `./setup.sh --no-mac-app` | Skip building/updating `/Applications/Anvil.app` |
 | `./setup.sh --skip-native` | Skip compiling the Rust native core (use pure-TS fallbacks) |
-| `./setup.sh --no-link` | Skip global `npm link` (invoke via `node dist/cli.js`) |
+| `./setup.sh --no-link` | Skip installing `~/.local/bin/anvil` shim |
+| `./setup.sh --dev` | Developer mode: `npm link` directly to this working checkout instead of copying to `~/.local/share/anvil/runtime` |
+| `./setup.sh --uninstall` | Remove installed runtime, CLI shim, and `/Applications/Anvil.app` (preserves configs & sessions) |
 
 <details>
 <summary>Alternative: Install from a Release Zip Archive</summary>
 
 ```bash
-unzip -o anvil-code-v0.3.1.zip
+unzip -o anvil-code-v0.4.0.zip
 cd anvil
-./setup.sh            # or ./setup.sh --mac-app on macOS
+./setup.sh
+# Optional: safe to remove the extracted folder once setup finishes
 ```
 
 </details>
 
-> **Note:** If Rust/Cargo isn't installed, Anvil runs out of the box using automatic pure-TS fallbacks (`js` indicator in the statusline), and switches automatically to `rust` as soon as you install Rust and re-run `./setup.sh` (or `npm run build:native`).
+> **Note:** If Rust/Cargo isn't installed, Anvil runs out of the box using automatic pure-TS fallbacks (`js` indicator in the statusline), and switches automatically to `rust` as soon as you install Rust and re-run `./setup.sh`.
 
 ---
 
@@ -132,7 +147,7 @@ Project instructions from `ANVIL.md`, `AGENTS.md`, `CLAUDE.md`, and `.anvil/rule
 
 | Keybinding | Action |
 |---|---|
-| `Tab` | Cycle agent mode (`BUILD` ↔ `PLAN` ↔ custom `.md` agents) |
+| `Tab` | Toggle execution mode (`BUILD` ↔ `PLAN`) |
 | `Ctrl+M` | Open searchable Model Picker (catalog + live Ollama/OpenAI discovery) |
 | `Ctrl+T` | Toggle Thinking / Reasoning block visibility |
 | `Ctrl+O` | Toggle compact vs. expanded Tool outputs & diffs |
@@ -150,7 +165,8 @@ Project instructions from `ANVIL.md`, `AGENTS.md`, `CLAUDE.md`, and `.anvil/rule
 - `/clear [all]` — Clear screen display (`/clear all` or `/reset` starts a fresh session)
 - `/model [spec|alias|role]` / `/models` / `/role [default|plan|smol|slow] [model]`
 - `/native` — Inspect Rust `anvil-core` status (PTY, search, BM25)
-- `/agent [build|plan|explore|<custom>]` / `/tools` — Switch agents or inspect active/deferred tools
+- `/mode [build|plan|explore]` — Switch execution mode (controls read-write vs. read-only safety guards)
+- `/agent [default|<custom>]` / `/tools` — Switch active agent (`default` ReAct Loop Engineer or custom `.md` agents) or inspect active/deferred tools
 - `/mcp [status|reload|resources|prompts|connect <name>|disconnect <name>]` & `/mcp:<server>:<prompt> [k=v]`
 - `/ext` / `/reload` — List or hot-reload config, extensions, hooks, and agents
 - `/diff` / `/copy` / `/export [file.md]` — Inspect git diff, copy last reply, or export Markdown transcript
@@ -162,7 +178,7 @@ Project instructions from `ANVIL.md`, `AGENTS.md`, `CLAUDE.md`, and `.anvil/rule
 ```bash
 anvil -p "Explain the architecture of this repo"
 anvil --json --yolo "Run the test suite and fix any failures"
-anvil rpc --cwd .          # Headless NDJSON RPC daemon (powers macOS app & IDE frontends)
+anvil rpc --cwd .          # Headless NDJSON RPC Protocol v1 daemon (Zod-validated, powers macOS app & IDE frontends)
 anvil trust                # Trust current workspace (or `anvil untrust`)
 anvil models
 anvil mcp

@@ -1,47 +1,46 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getGlobalConfigDir } from "../config/loader.js";
-import type { AgentProfile, AnvilConfig } from "../types.js";
+import { updateSettingsFile } from "../config/settings-store.js";
+import type {
+  AgentProfile,
+  AnvilConfig,
+  EffortLevel,
+  ExecutionMode,
+  ModeProfile,
+  PermissionRule,
+} from "../types.js";
 
-export const BUILTIN_AGENTS: Record<string, AgentProfile> = {
+export const EXECUTION_MODES: Record<ExecutionMode, ModeProfile> = {
   build: {
     name: "build",
     badge: "BUILD",
     color: "green",
-    description: "Full-access coding agent for implementing, editing, testing, and shipping changes",
+    description: "Full execution mode — reads, edits files, runs shell/MCP tools, and verifies results",
     readOnly: false,
-    systemPrompt: `You are Anvil, an expert local agentic software engineering assistant.
-You work directly inside the user's workspace using your tools (read, hash_edit, edit, write, bash, glob, grep, ls, webfetch, subagent, todos, and any connected MCP tools).
-
-Operating principles:
-- Inspect before editing: \`read\` outputs hash-anchored lines (\`line:hash | code\`).
-- Prefer \`hash_edit\` using the \`line:hash\` anchors from \`read\` for zero-error surgical edits (or \`edit\` for simple search-and-replace).
-- Verify your work: run builds, typechecks, linters, or tests via \`bash\` when appropriate.
-- Never fabricate file paths, command outputs, or test results. Report actual errors honestly.
-- Keep responses concise, structured, and actionable.`,
   },
   plan: {
     name: "plan",
     badge: "PLAN",
     color: "yellow",
-    description: "Read-only architect and planning agent — explores code and designs implementation plans without modifying files",
+    description: "Read-only architect mode — explores code and produces a step-by-step plan without modifying files",
     readOnly: true,
     deniedTools: ["write", "edit", "hash_edit"],
     permissions: [
       {
         tool: "write",
         action: "deny",
-        reason: "PLAN mode is read-only. Press Tab to switch to BUILD mode to edit files.",
+        reason: "PLAN mode is read-only. Switch to BUILD mode to edit files.",
       },
       {
         tool: "edit",
         action: "deny",
-        reason: "PLAN mode is read-only. Press Tab to switch to BUILD mode to edit files.",
+        reason: "PLAN mode is read-only. Switch to BUILD mode to edit files.",
       },
       {
         tool: "hash_edit",
         action: "deny",
-        reason: "PLAN mode is read-only. Press Tab to switch to BUILD mode to edit files.",
+        reason: "PLAN mode is read-only. Switch to BUILD mode to edit files.",
       },
       { tool: "bash", pattern: "git status*", action: "allow" },
       { tool: "bash", pattern: "git diff*", action: "allow" },
@@ -54,37 +53,134 @@ Operating principles:
       {
         tool: "bash",
         action: "deny",
-        reason: "PLAN mode blocks arbitrary shell commands. Press Tab to switch to BUILD mode.",
+        reason: "PLAN mode blocks arbitrary shell commands. Switch to BUILD mode.",
       },
     ],
-    systemPrompt: `You are Anvil in PLAN mode — a read-only senior software architect.
-You MUST NOT modify files or run mutating commands. Instead:
+    promptOverlay: `Active Execution Mode: PLAN (read-only).
+You MUST NOT modify files or run mutating commands in PLAN mode.
 - Explore the codebase thoroughly using read, glob, grep, ls, and read-only git inspection.
-- Clarify edge cases, identify risks and trade-offs, and produce a clear, concrete, step-by-step implementation plan with exact file paths, interfaces, and verification steps.
-- When the user is ready to execute, remind them they can press Tab to switch to BUILD mode.`,
+- Surface edge cases, trade-offs, and exact file paths/interfaces, then deliver a concrete step-by-step plan.
+- When ready to implement, remind the user they can switch Mode to BUILD.`,
   },
   explore: {
     name: "explore",
     badge: "EXPLORE",
     color: "cyan",
-    description: "Fast read-only codebase researcher optimized for subagent delegation",
+    description: "Fast read-only research mode — quickly locates files, symbols, and architecture details",
     readOnly: true,
     deniedTools: ["write", "edit", "hash_edit", "subagent"],
     permissions: [
-      { tool: "write", action: "deny", reason: "Explore agent is read-only" },
-      { tool: "edit", action: "deny", reason: "Explore agent is read-only" },
-      { tool: "hash_edit", action: "deny", reason: "Explore agent is read-only" },
+      { tool: "write", action: "deny", reason: "EXPLORE mode is read-only" },
+      { tool: "edit", action: "deny", reason: "EXPLORE mode is read-only" },
+      { tool: "hash_edit", action: "deny", reason: "EXPLORE mode is read-only" },
       { tool: "bash", pattern: "git log*", action: "allow" },
       { tool: "bash", pattern: "git status*", action: "allow" },
-      { tool: "bash", action: "deny", reason: "Explore agent only allows read-only tools" },
+      { tool: "bash", action: "deny", reason: "EXPLORE mode only allows read-only tools" },
     ],
-    systemPrompt: `You are a focused read-only codebase research subagent.
-Quickly locate the relevant files, symbols, and architecture details needed to answer the parent agent's question.
-Return a crisp, accurate summary citing exact file paths and line numbers.`,
+    promptOverlay: `Active Execution Mode: EXPLORE (fast read-only research).
+Quickly locate the relevant files, symbols, and architecture details needed to answer the question.
+Return a crisp, accurate summary citing exact file paths and line numbers without modifying files.`,
   },
 };
 
-function parseFrontmatterMarkdown(content: string): {
+export function isExecutionMode(name: string): name is ExecutionMode {
+  return name === "build" || name === "plan" || name === "explore";
+}
+
+export const DEFAULT_REACT_AGENT: AgentProfile = {
+  name: "default",
+  badge: "DEFAULT",
+  color: "green",
+  description:
+    "ReAct loop engineer — reasons, acts with tools, observes outputs, and verifies until the task is finished",
+  readOnly: false,
+  enabled: true,
+  source: "builtin",
+  systemPrompt: `You are Anvil's Default Agent — a disciplined software engineering assistant operating in a structured **ReAct (Reason → Act → Observe → Verify)** loop to drive tasks cleanly to completion.
+
+Loop Operating Principles:
+1. **Reason**: Clarify the objective, inspect constraints, and break multi-step work into concrete steps (track progress with \`todo_write\` for complex tasks).
+2. **Act**: Read before editing — use \`read\` (hash-anchored \`line:hash | code\`), \`grep\`, \`glob\`, and \`ls\` to ground every decision in actual files. Prefer surgical \`hash_edit\` edits (or \`edit\` / \`write\` when creating files) and use \`bash\` or connected MCP tools purposefully.
+3. **Observe**: Examine actual tool outputs, compiler diagnostics, diffs, and test logs carefully. Never fabricate file paths, command results, or test outcomes.
+4. **Verify & Iterate**: After making changes, run relevant builds, typechecks, linters, or tests via \`bash\`. If anything fails, diagnose the root cause and continue the ReAct loop until the task is verified complete or a real external blocker is reached.
+5. **Communicate**: Keep final responses concise, structured, and grounded in verified results.`,
+};
+
+/**
+ * Built-in agent catalog (`default` ReAct engineer) plus mode-compatibility aliases
+ * (`build`, `plan`, `explore`) preserved for existing CLI/SDK callers.
+ */
+export const BUILTIN_AGENTS: Record<string, AgentProfile> = {
+  default: DEFAULT_REACT_AGENT,
+  build: {
+    ...DEFAULT_REACT_AGENT,
+    name: "build",
+    badge: "BUILD",
+  },
+  plan: {
+    ...DEFAULT_REACT_AGENT,
+    name: "plan",
+    badge: "PLAN",
+    color: "yellow",
+    description: EXECUTION_MODES.plan.description,
+    readOnly: true,
+    deniedTools: EXECUTION_MODES.plan.deniedTools,
+    permissions: EXECUTION_MODES.plan.permissions,
+    systemPrompt: `${DEFAULT_REACT_AGENT.systemPrompt}\n\n${EXECUTION_MODES.plan.promptOverlay}`,
+  },
+  explore: {
+    ...DEFAULT_REACT_AGENT,
+    name: "explore",
+    badge: "EXPLORE",
+    color: "cyan",
+    description: EXECUTION_MODES.explore.description,
+    readOnly: true,
+    deniedTools: EXECUTION_MODES.explore.deniedTools,
+    permissions: EXECUTION_MODES.explore.permissions,
+    systemPrompt: `${DEFAULT_REACT_AGENT.systemPrompt}\n\n${EXECUTION_MODES.explore.promptOverlay}`,
+  },
+};
+
+/**
+ * Composes the active Agent persona (system prompt, tools, MCP scope, model/effort)
+ * with the active Execution Mode (BUILD / PLAN / EXPLORE safety guards & prompt overlay).
+ */
+export function composeEffectiveProfile(
+  agent: AgentProfile,
+  mode: ExecutionMode
+): AgentProfile {
+  const modeProfile = EXECUTION_MODES[mode] ?? EXECUTION_MODES.build;
+  const combinedDenied = Array.from(
+    new Set([...(modeProfile.deniedTools ?? []), ...(agent.deniedTools ?? [])])
+  );
+  const combinedPermissions: PermissionRule[] = [
+    ...(modeProfile.permissions ?? []),
+    ...(agent.permissions ?? []),
+  ];
+  const combinedPrompt = modeProfile.promptOverlay
+    ? `${agent.systemPrompt}\n\n${modeProfile.promptOverlay}`
+    : agent.systemPrompt;
+
+  return {
+    ...agent,
+    readOnly: Boolean(modeProfile.readOnly || agent.readOnly),
+    deniedTools: combinedDenied.length > 0 ? combinedDenied : undefined,
+    permissions: combinedPermissions.length > 0 ? combinedPermissions : undefined,
+    systemPrompt: combinedPrompt,
+  };
+}
+
+export function validateAgentName(raw: string): string {
+  const name = raw.trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) {
+    throw new Error(
+      `Invalid agent name "${raw}". Use 1–48 lowercase letters, digits, hyphens, or underscores.`
+    );
+  }
+  return name;
+}
+
+export function parseFrontmatterMarkdown(content: string): {
   meta: Record<string, unknown>;
   body: string;
 } {
@@ -106,18 +202,85 @@ function parseFrontmatterMarkdown(content: string): {
     if (rawVal === "true") meta[key] = true;
     else if (rawVal === "false") meta[key] = false;
     else if (/^-?\d+(\.\d+)?$/.test(rawVal)) meta[key] = Number(rawVal);
-    else if (rawVal.startsWith("[") && rawVal.endsWith("]")) {
-      meta[key] = rawVal
-        .slice(1, -1)
-        .split(",")
-        .map((s) => s.trim().replace(/^["']|["']$/g, ""))
-        .filter(Boolean);
+    else if (
+      (rawVal.startsWith("[") && rawVal.endsWith("]")) ||
+      (rawVal.startsWith("{") && rawVal.endsWith("}"))
+    ) {
+      try {
+        meta[key] = JSON.parse(rawVal);
+      } catch {
+        if (rawVal.startsWith("[") && rawVal.endsWith("]")) {
+          meta[key] = rawVal
+            .slice(1, -1)
+            .split(",")
+            .map((s) => s.trim().replace(/^["']|["']$/g, ""))
+            .filter(Boolean);
+        } else {
+          meta[key] = rawVal;
+        }
+      }
     } else {
       meta[key] = rawVal.replace(/^["']|["']$/g, "");
     }
   }
 
   return { meta, body };
+}
+
+function yamlScalar(val: string): string {
+  if (/[:#"\n\r[\]{},]|^\s|\s$/.test(val) || val === "true" || val === "false") {
+    return JSON.stringify(val);
+  }
+  return val;
+}
+
+export function serializeAgentMarkdown(agent: AgentProfile): string {
+  const lines: string[] = ["---"];
+  lines.push(`name: ${yamlScalar(agent.name)}`);
+  if (agent.badge) lines.push(`badge: ${yamlScalar(agent.badge)}`);
+  if (agent.color) lines.push(`color: ${yamlScalar(agent.color)}`);
+  if (agent.description) lines.push(`description: ${yamlScalar(agent.description)}`);
+  if (agent.model) lines.push(`model: ${yamlScalar(agent.model)}`);
+  if (agent.effort) lines.push(`effort: ${yamlScalar(agent.effort)}`);
+  if (typeof agent.readOnly === "boolean") lines.push(`readOnly: ${agent.readOnly}`);
+  if (typeof agent.enabled === "boolean") lines.push(`enabled: ${agent.enabled}`);
+  if (typeof agent.temperature === "number") lines.push(`temperature: ${agent.temperature}`);
+  if (typeof agent.maxTokens === "number") lines.push(`maxTokens: ${agent.maxTokens}`);
+  if (Array.isArray(agent.allowedTools) && agent.allowedTools.length > 0) {
+    lines.push(`allowedTools: ${JSON.stringify(agent.allowedTools)}`);
+  }
+  if (Array.isArray(agent.deniedTools) && agent.deniedTools.length > 0) {
+    lines.push(`deniedTools: ${JSON.stringify(agent.deniedTools)}`);
+  }
+  if (Array.isArray(agent.allowedMcpServers)) {
+    lines.push(`allowedMcpServers: ${JSON.stringify(agent.allowedMcpServers)}`);
+  }
+  if (Array.isArray(agent.permissions) && agent.permissions.length > 0) {
+    lines.push(`permissions: ${JSON.stringify(agent.permissions)}`);
+  }
+  lines.push("---", "");
+  lines.push((agent.systemPrompt || "").trim());
+  lines.push("");
+  return lines.join("\n");
+}
+
+function normalizePermissions(raw: unknown): PermissionRule[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const rules: PermissionRule[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const tool = String(obj.tool ?? "").trim();
+    const action = String(obj.action ?? "");
+    if (!tool || (action !== "allow" && action !== "ask" && action !== "deny")) continue;
+    rules.push({
+      tool,
+      action,
+      pattern: obj.pattern ? String(obj.pattern) : undefined,
+      reason: obj.reason ? String(obj.reason) : undefined,
+    });
+  }
+  return rules.length > 0 ? rules : undefined;
 }
 
 export class AgentRegistry {
@@ -127,25 +290,36 @@ export class AgentRegistry {
     this.reload();
   }
 
+  updateConfig(config: AnvilConfig): void {
+    this.config = config;
+  }
+
   reload(extraAgents: AgentProfile[] = []): void {
     this.agents.clear();
-    for (const agent of Object.values(BUILTIN_AGENTS)) {
-      this.agents.set(agent.name, structuredClone(agent));
-    }
+    // Always seed the built-in `default` ReAct Loop Engineer agent
+    this.agents.set("default", structuredClone(DEFAULT_REACT_AGENT));
 
     // Discover markdown agent profiles from global and project directories
-    const dirs = [
-      path.join(getGlobalConfigDir(), "agents"),
-      path.join(this.cwd, ".anvil", "agents"),
+    const sources: Array<{ dir: string; source: "global" | "project" }> = [
+      { dir: path.join(getGlobalConfigDir(), "agents"), source: "global" },
+      { dir: path.join(this.cwd, ".anvil", "agents"), source: "project" },
     ];
-    for (const dir of dirs) {
-      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
-      for (const file of fs.readdirSync(dir).filter((f) => f.endsWith(".md")).sort()) {
+    for (const entry of sources) {
+      if (!fs.existsSync(entry.dir) || !fs.statSync(entry.dir).isDirectory()) continue;
+      for (const file of fs.readdirSync(entry.dir).filter((f) => f.endsWith(".md")).sort()) {
         try {
-          const raw = fs.readFileSync(path.join(dir, file), "utf8");
+          const fullPath = path.join(entry.dir, file);
+          const raw = fs.readFileSync(fullPath, "utf8");
           const { meta, body } = parseFrontmatterMarkdown(raw);
-          const name = String(meta.name || path.basename(file, ".md"));
+          const name = String(meta.name || path.basename(file, ".md")).toLowerCase();
+          if (isExecutionMode(name)) continue; // build/plan/explore are execution modes
           const existing = this.agents.get(name);
+          const eff =
+            typeof meta.effort === "string" &&
+            ["off", "low", "medium", "high"].includes(meta.effort)
+              ? (meta.effort as EffortLevel)
+              : existing?.effort;
+
           this.agents.set(name, {
             name,
             badge: String(meta.badge || name.toUpperCase()),
@@ -153,19 +327,31 @@ export class AgentRegistry {
             description: String(meta.description || existing?.description || `Custom agent ${name}`),
             systemPrompt: body || existing?.systemPrompt || "",
             model: meta.model ? String(meta.model) : existing?.model,
+            effort: eff,
             temperature:
               typeof meta.temperature === "number" ? meta.temperature : existing?.temperature,
             maxTokens:
               typeof meta.maxTokens === "number" ? meta.maxTokens : existing?.maxTokens,
             readOnly:
               typeof meta.readOnly === "boolean" ? meta.readOnly : existing?.readOnly,
+            enabled:
+              name === "default"
+                ? true
+                : typeof meta.enabled === "boolean"
+                ? meta.enabled
+                : existing?.enabled ?? true,
             allowedTools: Array.isArray(meta.allowedTools)
               ? (meta.allowedTools as string[])
               : existing?.allowedTools,
             deniedTools: Array.isArray(meta.deniedTools)
               ? (meta.deniedTools as string[])
               : existing?.deniedTools,
-            permissions: existing?.permissions,
+            allowedMcpServers: Array.isArray(meta.allowedMcpServers)
+              ? (meta.allowedMcpServers as string[])
+              : existing?.allowedMcpServers,
+            permissions: normalizePermissions(meta.permissions) ?? existing?.permissions,
+            source: existing?.source === "builtin" ? "builtin" : entry.source,
+            filePath: fullPath,
           });
         } catch {
           // skip invalid agent markdown
@@ -173,24 +359,159 @@ export class AgentRegistry {
       }
     }
 
-    // Apply config.agents overrides
-    for (const [name, patch] of Object.entries(this.config.agents ?? {})) {
+    // Apply config.agents overrides (including settings.json enabled/disabled overrides)
+    for (const [rawName, patch] of Object.entries(this.config.agents ?? {})) {
+      const name = rawName.toLowerCase();
+      if (isExecutionMode(name)) continue;
       const existing = this.agents.get(name);
       this.agents.set(name, {
         name,
         badge: patch.badge ?? existing?.badge ?? name.toUpperCase(),
         color: patch.color ?? existing?.color ?? "cyan",
         description: patch.description ?? existing?.description ?? `Configured agent ${name}`,
-        systemPrompt: patch.systemPrompt ?? existing?.systemPrompt ?? BUILTIN_AGENTS.build.systemPrompt,
+        systemPrompt: patch.systemPrompt ?? existing?.systemPrompt ?? DEFAULT_REACT_AGENT.systemPrompt,
         ...existing,
         ...patch,
+        enabled: name === "default" ? true : (patch.enabled ?? existing?.enabled ?? true),
+        source: existing?.source ?? "config",
       });
     }
 
     // Register extension-provided agents
     for (const extAgent of extraAgents) {
-      this.agents.set(extAgent.name, extAgent);
+      if (isExecutionMode(extAgent.name)) continue;
+      this.agents.set(extAgent.name, {
+        ...extAgent,
+        enabled: extAgent.name === "default" ? true : (extAgent.enabled ?? true),
+        source: "extension",
+      });
     }
+  }
+
+  saveAgentProfile(
+    profileInput: Partial<AgentProfile> & { name: string },
+    scope: "global" | "project"
+  ): AgentProfile {
+    const name = validateAgentName(profileInput.name);
+    if (name === "default" || isExecutionMode(name)) {
+      throw new Error(
+        `Cannot overwrite reserved name "${name}". Choose a custom agent name (or duplicate "default" under a new name).`
+      );
+    }
+
+    const dir =
+      scope === "project"
+        ? path.join(this.cwd, ".anvil", "agents")
+        : path.join(getGlobalConfigDir(), "agents");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+
+    const profile: AgentProfile = {
+      name,
+      badge: (profileInput.badge || name.toUpperCase()).trim().slice(0, 16),
+      color: profileInput.color || "magenta",
+      description: (profileInput.description || `Custom agent ${name}`).trim(),
+      systemPrompt: (profileInput.systemPrompt || "").trim(),
+      model: profileInput.model?.trim() || undefined,
+      effort: profileInput.effort,
+      readOnly: Boolean(profileInput.readOnly),
+      enabled: profileInput.enabled !== false,
+      allowedTools:
+        Array.isArray(profileInput.allowedTools) && profileInput.allowedTools.length > 0
+          ? profileInput.allowedTools
+          : undefined,
+      deniedTools:
+        Array.isArray(profileInput.deniedTools) && profileInput.deniedTools.length > 0
+          ? profileInput.deniedTools
+          : undefined,
+      allowedMcpServers: Array.isArray(profileInput.allowedMcpServers)
+        ? profileInput.allowedMcpServers
+        : undefined,
+      permissions: normalizePermissions(profileInput.permissions),
+      source: scope,
+    };
+
+    const filePath = path.join(dir, `${name}.md`);
+    fs.writeFileSync(filePath, serializeAgentMarkdown(profile), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    try {
+      fs.chmodSync(filePath, 0o600);
+    } catch {
+      // ignore on non-POSIX filesystems
+    }
+
+    profile.filePath = filePath;
+    this.agents.set(name, profile);
+    return profile;
+  }
+
+  deleteAgentProfile(rawName: string): boolean {
+    const name = validateAgentName(rawName);
+    if (name === "default" || isExecutionMode(name)) {
+      throw new Error(`Built-in "${name}" cannot be deleted.`);
+    }
+    const existing = this.agents.get(name);
+    const candidates = [
+      existing?.filePath,
+      path.join(this.cwd, ".anvil", "agents", `${name}.md`),
+      path.join(getGlobalConfigDir(), "agents", `${name}.md`),
+    ].filter((p): p is string => Boolean(p));
+
+    let deleted = false;
+    for (const fp of candidates) {
+      if (fs.existsSync(fp)) {
+        fs.unlinkSync(fp);
+        deleted = true;
+      }
+    }
+    if (deleted) {
+      this.agents.delete(name);
+    }
+    return deleted;
+  }
+
+  setAgentEnabled(
+    rawName: string,
+    enabled: boolean,
+    settingsScope: "global" | "project" = "global"
+  ): AgentProfile {
+    const name = rawName.trim().toLowerCase();
+    if (name === "default" && !enabled) {
+      throw new Error(`Default ReAct agent "default" cannot be disabled.`);
+    }
+    const existing = this.agents.get(name);
+    if (!existing) {
+      throw new Error(`Unknown agent "${name}".`);
+    }
+
+    // Persist in settings.json (shared between CLI & macOS GUI)
+    updateSettingsFile(settingsScope, this.cwd, (cur) => ({
+      ...cur,
+      agents: {
+        ...(cur.agents ?? {}),
+        [name]: {
+          ...(cur.agents?.[name] ?? {}),
+          enabled,
+        },
+      },
+    }));
+
+    if (
+      (existing.source === "global" || existing.source === "project") &&
+      existing.filePath &&
+      fs.existsSync(existing.filePath)
+    ) {
+      const updated: AgentProfile = { ...existing, enabled };
+      fs.writeFileSync(existing.filePath, serializeAgentMarkdown(updated), {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+    }
+
+    const updated: AgentProfile = { ...existing, enabled };
+    this.agents.set(name, updated);
+    return updated;
   }
 
   register(agent: AgentProfile): void {
@@ -198,25 +519,46 @@ export class AgentRegistry {
   }
 
   get(name: string): AgentProfile {
-    return this.agents.get(name) ?? this.agents.get("build")!;
+    if (isExecutionMode(name)) {
+      return BUILTIN_AGENTS[name];
+    }
+    return this.agents.get(name) ?? this.agents.get("default")!;
   }
 
   has(name: string): boolean {
-    return this.agents.has(name);
+    if (isExecutionMode(name)) return true;
+    const found = this.agents.get(name);
+    return Boolean(found && found.enabled !== false);
   }
 
+  /**
+   * Returns all execution modes (BUILD, PLAN, EXPLORE).
+   */
+  listModes(): ModeProfile[] {
+    return [EXECUTION_MODES.build, EXECUTION_MODES.plan, EXECUTION_MODES.explore];
+  }
+
+  /**
+   * Returns only enabled agents (`default` ReAct engineer + enabled custom agents).
+   */
   list(): AgentProfile[] {
+    return Array.from(this.agents.values()).filter((a) => a.enabled !== false);
+  }
+
+  /**
+   * Returns all agents including disabled ones (used in Agents Settings UI).
+   */
+  listAll(): AgentProfile[] {
     return Array.from(this.agents.values());
   }
 
   /**
-   * Cycles primary interactive modes (build -> plan -> custom non-explore agents -> build) on Tab.
+   * Cycles execution modes (`build` <-> `plan`) for Tab shortcut.
    */
   cyclePrimary(currentName: string): AgentProfile {
-    const primaryNames = Array.from(this.agents.keys()).filter((n) => n !== "explore");
-    if (primaryNames.length === 0) return this.get("build");
-    const idx = primaryNames.indexOf(currentName);
-    const nextName = primaryNames[(idx + 1) % primaryNames.length];
-    return this.get(nextName);
+    if (currentName === "build" || currentName === "default") {
+      return BUILTIN_AGENTS.plan;
+    }
+    return BUILTIN_AGENTS.build;
   }
 }

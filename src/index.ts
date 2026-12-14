@@ -17,3 +17,14 @@ export { NativeBridge, getNativeBridge, computeLineHash, fallbackBm25Search } fr
 export { AnvilRuntime } from "./core/runtime.js";
 export { executeSlashCommand } from "./core/commands.js";
 export { startRpcServer } from "./core/rpc.js";
+export {
+  RPC_PROTOCOL_VERSION,
+  RPC_CAPABILITIES,
+  RPC_EVENT_NAMES,
+  RPC_PARAM_SCHEMAS,
+  RpcError,
+  RpcRequestEnvelopeSchema,
+  RpcResponseEnvelopeSchema,
+  RpcEventEnvelopeSchema,
+  RpcStateSnapshotSchema,
+} from "./core/rpc-protocol.js";

@@ -13,7 +13,7 @@ struct AnvilMacApp: App {
     var body: some Scene {
         WindowGroup("Anvil") {
             ContentView(client: client)
-                .frame(minWidth: 960, minHeight: 640)
+                .frame(minWidth: 1120, minHeight: 660)
                 .onDisappear {
                     client.disconnect()
                 }
@@ -25,10 +25,15 @@ struct AnvilMacApp: App {
                 }
                 .keyboardShortcut("n", modifiers: .command)
 
-                Button("Open Workspace Folder…") {
-                    client.chooseWorkspaceFolder()
+                Button("Add Project Folder…") {
+                    client.addProjectFolder()
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
+
+                Button("Attach Files or Images…") {
+                    client.attachFiles()
+                }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
             }
 
             CommandMenu("Agent") {

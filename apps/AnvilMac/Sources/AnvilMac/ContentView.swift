@@ -1,15 +1,30 @@
 import SwiftUI
+import UniformTypeIdentifiers
+
+private enum ActiveManagerModal: String, Identifiable {
+    case agentsList
+    case agentsWizard
+    case mcpList
+    case mcpEditor
+    var id: String { rawValue }
+}
 
 struct ContentView: View {
     @ObservedObject var client: AnvilClient
     @State private var draftPrompt: String = ""
     @State private var showThinking: Bool = true
     @State private var showContextPopover: Bool = false
+    @State private var showMcpPopover: Bool = false
+    @State private var activeModal: ActiveManagerModal? = nil
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     var body: some View {
-        NavigationSplitView {
-            SidebarView(client: client, showContextPopover: $showContextPopover)
-                .navigationSplitViewColumnWidth(min: 230, ideal: 260, max: 320)
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            ProjectsSidebarView(client: client)
+                .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 280)
+        } content: {
+            SessionsColumnView(client: client)
+                .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
         } detail: {
             VStack(spacing: 0) {
                 if let err = client.connectionError {
@@ -67,7 +82,7 @@ struct ContentView: View {
 
                 Divider()
 
-                // Composer bar
+                // Composer bar with Upload, Agent, Model, Effort, and MCP dropdowns at the bottom of the input
                 ComposerView(
                     client: client,
                     draft: $draftPrompt,
@@ -75,6 +90,12 @@ struct ContentView: View {
                         let text = draftPrompt
                         draftPrompt = ""
                         client.sendUserInput(text)
+                    },
+                    onOpenAgents: { wizard in
+                        activeModal = wizard ? .agentsWizard : .agentsList
+                    },
+                    onOpenMcp: { editor in
+                        activeModal = editor ? .mcpEditor : .mcpList
                     }
                 )
 
@@ -85,41 +106,59 @@ struct ContentView: View {
             }
             .toolbar {
                 ToolbarItemGroup(placement: .automatic) {
-                    // Agent mode segmented picker (BUILD / PLAN)
-                    Picker("Agent", selection: Binding(
-                        get: { client.activeAgent },
-                        set: { client.selectAgent($0) }
+                    // Execution mode segmented picker (BUILD / PLAN)
+                    Picker("Mode", selection: Binding(
+                        get: { client.activeMode },
+                        set: { client.selectMode($0) }
                     )) {
-                        ForEach(client.agents.filter { $0.name != "explore" }) { ag in
-                            Text(ag.badge).tag(ag.name)
+                        ForEach(client.modes.filter { $0.name != "explore" }) { m in
+                            Text(m.badge).tag(m.name)
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 140)
+                    .frame(width: 136)
                     .disabled(!client.isConnected || client.isBusy)
 
-                    // Model picker menu
-                    Menu {
-                        ForEach(client.discoveredModels.prefix(25)) { m in
-                            Button {
-                                client.selectModel(m.id)
-                            } label: {
-                                HStack {
-                                    Text(m.id)
-                                    if m.id == client.activeModel {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
+                    // Context Window popover button (moved out of sidebar)
+                    Button {
+                        showContextPopover.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "gauge.medium")
+                                .foregroundStyle(client.contextStats.percentUsed > 80 ? .orange : .secondary)
+                            Text("\(client.contextStats.percentUsed)%")
+                                .font(.caption.monospaced())
+                        }
+                    }
+                    .help("Context window usage & compaction")
+                    .popover(isPresented: $showContextPopover, arrowEdge: .bottom) {
+                        ContextPopoverView(client: client, isPresented: $showContextPopover)
+                    }
+
+                    // MCP Servers popover button (moved out of sidebar)
+                    Button {
+                        showMcpPopover.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(mcpStatusColor)
+                                .frame(width: 7, height: 7)
+                            Text("MCP")
+                                .font(.caption)
+                            if !client.mcpServers.isEmpty {
+                                Text("\(client.mcpServers.count)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
                             }
                         }
-                        Divider()
-                        Button("Refresh Local & Cloud Models") {
-                            client.refreshModels()
-                        }
-                    } label: {
-                        Label(client.activeModel, systemImage: "cpu")
                     }
-                    .disabled(!client.isConnected || client.isBusy)
+                    .help("MCP servers status & management")
+                    .popover(isPresented: $showMcpPopover, arrowEdge: .bottom) {
+                        McpPopoverView(client: client) {
+                            showMcpPopover = false
+                            activeModal = .mcpList
+                        }
+                    }
 
                     Toggle(isOn: Binding(
                         get: { client.yolo },
@@ -143,128 +182,430 @@ struct ContentView: View {
         .sheet(item: $client.pendingPermission) { req in
             PermissionSheetView(request: req, client: client)
         }
+        .sheet(item: $activeModal) { modal in
+            switch modal {
+            case .agentsList:
+                AgentsSheetView(client: client, startInWizard: false)
+            case .agentsWizard:
+                AgentsSheetView(client: client, startInWizard: true)
+            case .mcpList:
+                McpSheetView(client: client, startInEditor: false)
+            case .mcpEditor:
+                McpSheetView(client: client, startInEditor: true)
+            }
+        }
         .onAppear {
             if !client.isConnected {
                 client.connect()
             }
         }
     }
+
+    private var mcpStatusColor: Color {
+        if client.mcpServers.isEmpty { return .secondary }
+        if client.mcpServers.contains(where: { $0.status == "error" }) { return .red }
+        if client.mcpServers.allSatisfy({ $0.status == "connected" }) { return .green }
+        return .orange
+    }
 }
 
-private struct SidebarView: View {
+// MARK: - Column 1: Projects Sidebar
+
+private struct ProjectsSidebarView: View {
     @ObservedObject var client: AnvilClient
-    @Binding var showContextPopover: Bool
 
     var body: some View {
-        List {
-            Section("Workspace") {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(URL(fileURLWithPath: client.workspacePath).lastPathComponent)
-                        .font(.headline)
-                    Text(client.workspacePath)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                    if let branch = client.gitBranch {
-                        Label(branch, systemImage: "arrow.triangle.branch")
-                            .font(.caption)
-                            .foregroundStyle(.purple)
-                    }
-                }
+        VStack(spacing: 0) {
+            HStack {
+                Text("Projects")
+                    .font(.headline)
+                Spacer()
                 Button {
-                    client.chooseWorkspaceFolder()
+                    client.addProjectFolder()
                 } label: {
-                    Label("Open Folder…", systemImage: "folder")
+                    Image(systemName: "folder.badge.plus")
                 }
+                .buttonStyle(.borderless)
+                .help("Add Project Folder (⇧⌘O)")
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
 
-            Section("Context Window") {
-                VStack(alignment: .leading, spacing: 6) {
-                    ProgressView(value: Double(client.contextStats.percentUsed), total: 100)
-                        .tint(client.contextStats.percentUsed > 80 ? .orange : .accentColor)
-                    HStack {
-                        Text("\(client.contextStats.percentUsed)% used")
-                            .font(.caption)
-                        Spacer()
-                        Text("\(client.contextStats.totalEstimatedTokens / 1000)k / \(client.contextStats.contextWindow / 1000)k")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        Button("Inspect") { client.sendUserInput("/context") }
-                            .buttonStyle(.borderless)
-                            .font(.caption)
-                        Spacer()
-                        Button("Compact") { client.sendUserInput("/compact") }
-                            .buttonStyle(.borderless)
-                            .font(.caption)
-                    }
-                }
-            }
+            Divider()
 
-            Section {
-                if client.mcpServers.isEmpty {
-                    Text("No MCP servers configured")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(client.mcpServers) { srv in
-                        HStack {
-                            Circle()
-                                .fill(srv.status == "connected" ? Color.green : (srv.status == "error" ? Color.red : Color.orange))
-                                .frame(width: 8, height: 8)
-                            VStack(alignment: .leading) {
-                                Text(srv.name).font(.callout)
-                                Text("\(srv.toolCount) tools • \(srv.resourceCount) res")
+            List {
+                ForEach(client.projects) { project in
+                    let isSelected = project.path == client.workspacePath
+                    Button {
+                        client.selectProject(project)
+                    } label: {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: isSelected ? "folder.fill" : "folder")
+                                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                                .padding(.top, 2)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 4) {
+                                    Text(project.name)
+                                        .font(.callout)
+                                        .fontWeight(isSelected ? .semibold : .regular)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    if isSelected {
+                                        Circle()
+                                            .fill(client.isConnected ? Color.green : Color.orange)
+                                            .frame(width: 6, height: 6)
+                                    }
+                                }
+                                Text(project.displayPath)
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+
+                                if isSelected, let branch = client.gitBranch {
+                                    Label(branch, systemImage: "arrow.triangle.branch")
+                                        .font(.caption2)
+                                        .foregroundStyle(.purple)
+                                        .lineLimit(1)
+                                        .padding(.top, 1)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+                    .contextMenu {
+                        Button("Reveal in Finder") {
+                            client.revealProjectInFinder(project)
+                        }
+                        if client.projects.count > 1 {
+                            Divider()
+                            Button("Remove from Projects", role: .destructive) {
+                                client.removeProject(project)
                             }
                         }
                     }
                 }
-            } header: {
-                HStack {
-                    Text("MCP Servers")
+            }
+            .listStyle(.sidebar)
+
+            Divider()
+
+            Button {
+                client.addProjectFolder()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus.circle")
+                    Text("Add Project…")
                     Spacer()
-                    Button {
-                        client.reloadMcp()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .buttonStyle(.plain)
-                    .help("Hot-reload MCP servers")
                 }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
             }
-
-            Section {
-                Button {
-                    client.switchSession(nil)
-                } label: {
-                    Label("New Session", systemImage: "plus.bubble")
-                }
-
-                ForEach(client.sessions.prefix(15)) { s in
-                    Button {
-                        client.switchSession(s.id)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(s.title)
-                                .lineLimit(1)
-                                .fontWeight(s.id == client.sessionId ? .semibold : .regular)
-                            Text("\(s.messageCount) msgs")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            } header: {
-                Text("Sessions")
-            }
+            .buttonStyle(.plain)
         }
-        .listStyle(.sidebar)
     }
 }
+
+// MARK: - Column 2: Per-Project Sessions Column
+
+private struct SessionsColumnView: View {
+    @ObservedObject var client: AnvilClient
+    @State private var searchQuery: String = ""
+
+    private var activeProjectName: String {
+        URL(fileURLWithPath: client.workspacePath).lastPathComponent
+    }
+
+    private var filteredSessions: [SessionItem] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return client.sessions }
+        return client.sessions.filter { $0.title.lowercased().contains(q) }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Header: selected project & New Session button
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(activeProjectName)
+                            .font(.headline)
+                            .lineLimit(1)
+                        Text("\(client.sessions.count) session\(client.sessions.count == 1 ? "" : "s")")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        client.switchSession(nil)
+                    } label: {
+                        Label("New", systemImage: "square.and.pencil")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(!client.isConnected || client.isBusy)
+                    .help("Create a new session in \(activeProjectName) (⌘N)")
+                }
+
+                if client.sessions.count > 3 {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("Filter sessions…", text: $searchQuery)
+                            .textFieldStyle(.plain)
+                            .font(.caption)
+                        if !searchQuery.isEmpty {
+                            Button {
+                                searchQuery = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Color(nsColor: .textBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(Color.secondary.opacity(0.22), lineWidth: 1)
+                    )
+                }
+            }
+            .padding(10)
+
+            Divider()
+
+            if filteredSessions.isEmpty {
+                VStack(spacing: 10) {
+                    Spacer()
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.secondary.opacity(0.6))
+                    Text(client.sessions.isEmpty ? "No sessions yet" : "No matching sessions")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    if client.sessions.isEmpty {
+                        Button {
+                            client.switchSession(nil)
+                        } label: {
+                            Label("New Session", systemImage: "plus.bubble")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!client.isConnected)
+                    }
+                    Spacer()
+                }
+                .padding()
+                .frame(maxWidth: .infinity)
+            } else {
+                List {
+                    ForEach(filteredSessions) { session in
+                        let isActive = session.id == client.sessionId
+                        Button {
+                            if !isActive {
+                                client.switchSession(session.id)
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(session.title)
+                                    .font(.callout)
+                                    .fontWeight(isActive ? .semibold : .regular)
+                                    .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.85))
+                                    .lineLimit(2)
+
+                                HStack(spacing: 6) {
+                                    Text("\(session.messageCount) msg\(session.messageCount == 1 ? "" : "s")")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text("•")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary.opacity(0.6))
+                                    Text(relativeDate(session.updatedAt))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                }
+                            }
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(isActive ? Color.accentColor.opacity(0.15) : Color.clear)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!client.isConnected || client.isBusy)
+                        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+                        .contextMenu {
+                            Button("Delete Session", role: .destructive) {
+                                client.deleteSession(session.id)
+                            }
+                        }
+                    }
+                }
+                .listStyle(.inset)
+            }
+        }
+    }
+
+    private func relativeDate(_ date: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter.localizedString(for: date, relativeTo: Date())
+    }
+}
+
+// MARK: - Toolbar Popovers (Context & MCP)
+
+private struct ContextPopoverView: View {
+    @ObservedObject var client: AnvilClient
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Context Window", systemImage: "gauge.medium")
+                    .font(.headline)
+                Spacer()
+                Text("\(client.contextStats.percentUsed)%")
+                    .font(.callout.monospaced().bold())
+                    .foregroundStyle(client.contextStats.percentUsed > 80 ? .orange : .accentColor)
+            }
+
+            ProgressView(value: Double(client.contextStats.percentUsed), total: 100)
+                .tint(client.contextStats.percentUsed > 80 ? .orange : .accentColor)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Estimated used").foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(client.contextStats.totalEstimatedTokens / 1000)k / \(client.contextStats.contextWindow / 1000)k")
+                        .monospaced()
+                }
+                HStack {
+                    Text("System prompt").foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(client.contextStats.systemPromptTokens) tok").monospaced()
+                }
+                HStack {
+                    Text("Active tools (\(client.contextStats.toolSchemasCount))").foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(client.contextStats.toolSchemasTokens) tok").monospaced()
+                }
+            }
+            .font(.caption)
+
+            Divider()
+
+            HStack {
+                Button("Inspect (/context)") {
+                    isPresented = false
+                    client.sendUserInput("/context")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!client.isConnected)
+
+                Spacer()
+
+                Button("Compact") {
+                    isPresented = false
+                    client.sendUserInput("/compact")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(!client.isConnected || client.isBusy)
+            }
+        }
+        .padding(14)
+        .frame(width: 270)
+    }
+}
+
+private struct McpPopoverView: View {
+    @ObservedObject var client: AnvilClient
+    let onManage: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("MCP Servers", systemImage: "network")
+                    .font(.headline)
+                Spacer()
+                Button("Manage…") {
+                    onManage()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                Button {
+                    client.reloadMcp()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!client.isConnected)
+                .help("Reload all MCP servers")
+            }
+
+            Divider()
+
+            if client.mcpServers.isEmpty {
+                Text("No MCP servers configured for this project.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else {
+                ForEach(client.mcpServers) { srv in
+                    HStack(alignment: .top, spacing: 8) {
+                        Circle()
+                            .fill(srv.status == "connected" ? Color.green : (srv.status == "error" ? Color.red : Color.orange))
+                            .frame(width: 8, height: 8)
+                            .padding(.top, 4)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(srv.name).font(.callout).bold()
+                            Text("\(srv.toolCount) tools • \(srv.resourceCount) resources")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            if let err = srv.error, !err.isEmpty {
+                                Text(err)
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                                    .lineLimit(2)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 280)
+    }
+}
+
+// MARK: - Conversation Entries
 
 private struct EntryRowView: View {
     let entry: ChatEntry
@@ -272,8 +613,8 @@ private struct EntryRowView: View {
 
     var body: some View {
         switch entry.kind {
-        case .user(let agent):
-            VStack(alignment: .leading, spacing: 4) {
+        case .user(let agent, let attachments):
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Text("You").font(.caption).bold().foregroundStyle(.blue)
                     Text(agent.uppercased())
@@ -283,8 +624,29 @@ private struct EntryRowView: View {
                         .background(Color.blue.opacity(0.15))
                         .clipShape(Capsule())
                 }
-                Text(entry.text)
-                    .textSelection(.enabled)
+                if !attachments.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(Array(attachments.enumerated()), id: \.offset) { _, name in
+                                HStack(spacing: 4) {
+                                    Image(systemName: "paperclip")
+                                        .font(.caption2)
+                                    Text(name)
+                                        .font(.caption2.monospaced())
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color.blue.opacity(0.12))
+                                .clipShape(Capsule())
+                            }
+                        }
+                    }
+                }
+                if !entry.text.isEmpty {
+                    Text(entry.text)
+                        .textSelection(.enabled)
+                }
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -463,10 +825,48 @@ private struct LiveStreamView: View {
     }
 }
 
+// MARK: - Rich Prompt Composer (with Model, Effort & Upload Bar Below Input)
+
 private struct ComposerView: View {
     @ObservedObject var client: AnvilClient
     @Binding var draft: String
     let onSend: () -> Void
+    let onOpenAgents: (Bool) -> Void
+    let onOpenMcp: (Bool) -> Void
+    @State private var isDropTargeted: Bool = false
+
+    private var canSend: Bool {
+        client.isConnected && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !client.pendingAttachments.isEmpty)
+    }
+
+    private var compactModelLabel: String {
+        let parts = client.activeModel.split(separator: "/", maxSplits: 1)
+        if parts.count == 2 {
+            return String(parts[1])
+        }
+        return client.activeModel
+    }
+
+    private var activeModeSummary: ModeSummary? {
+        client.modes.first(where: { $0.name == client.activeMode })
+    }
+
+    private var activeAgentSummary: AgentSummary? {
+        client.agents.first(where: { $0.name == client.activeAgent })
+    }
+
+    private var composerMcpDotColor: Color {
+        if client.mcpServers.isEmpty { return .secondary }
+        if client.mcpServers.contains(where: { $0.status == "error" }) { return .red }
+        if client.mcpServers.contains(where: { $0.status == "connected" }) { return .green }
+        return .orange
+    }
+
+    private var composerMcpLabel: String {
+        if client.mcpServers.isEmpty { return "MCP" }
+        let connected = client.mcpServers.filter { $0.status == "connected" }.count
+        return "MCP \(connected)/\(client.mcpServers.count)"
+    }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -478,45 +878,404 @@ private struct ComposerView: View {
                 }
             }
 
-            HStack(alignment: .bottom, spacing: 8) {
-                TextEditor(text: $draft)
-                    .font(.body)
-                    .frame(minHeight: 42, maxHeight: 120)
-                    .scrollContentBackground(.hidden)
-                    .padding(6)
-                    .background(Color(nsColor: .textBackgroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(Color.secondary.opacity(0.3), lineWidth: 1)
-                    )
+            VStack(spacing: 0) {
+                // Pending file/image attachment chips
+                if !client.pendingAttachments.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(client.pendingAttachments) { att in
+                                HStack(spacing: 5) {
+                                    Image(systemName: att.kind == .image ? "photo" : "doc.text")
+                                        .font(.caption2)
+                                        .foregroundStyle(att.kind == .image ? .purple : .cyan)
+                                    Text(att.name)
+                                        .font(.caption.monospaced())
+                                        .lineLimit(1)
+                                    Text(att.sizeLabel)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Button {
+                                        client.removeAttachment(att.id)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.secondary.opacity(0.12))
+                                .clipShape(Capsule())
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.top, 8)
+                        .padding(.bottom, 4)
+                    }
+                }
 
-                VStack(spacing: 6) {
+                // Multiline prompt input
+                ZStack(alignment: .topLeading) {
+                    if draft.isEmpty {
+                        Text("Ask Anvil anything… (⌘↩ to send, / for commands, @file or drop files)")
+                            .font(.body)
+                            .foregroundStyle(.secondary.opacity(0.6))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 9)
+                            .allowsHitTesting(false)
+                    }
+
+                    TextEditor(text: $draft)
+                        .font(.body)
+                        .frame(minHeight: 46, maxHeight: 140)
+                        .scrollContentBackground(.hidden)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                }
+
+                Divider()
+                    .opacity(0.6)
+
+                // Bottom control bar: Upload, Agent, Model, Effort, MCP, Send/Stop
+                HStack(spacing: 6) {
+                    // Upload / Attach menu
+                    Menu {
+                        Button {
+                            client.attachFiles()
+                        } label: {
+                            Label("Upload Files or Images…", systemImage: "doc.badge.plus")
+                        }
+
+                        Button {
+                            client.attachImageFromClipboard()
+                        } label: {
+                            Label("Paste Image from Clipboard", systemImage: "clipboard")
+                        }
+
+                        Divider()
+
+                        Button {
+                            draft.append(draft.isEmpty || draft.hasSuffix(" ") ? "@" : " @")
+                        } label: {
+                            Label("Insert @file Reference", systemImage: "at")
+                        }
+
+                        Button {
+                            draft.append(draft.isEmpty || draft.hasSuffix(" ") ? "/" : " /")
+                        } label: {
+                            Label("Insert /slash Command", systemImage: "command")
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "paperclip")
+                            if !client.pendingAttachments.isEmpty {
+                                Text("\(client.pendingAttachments.count)")
+                                    .font(.caption2.monospaced())
+                            }
+                        }
+                        .font(.callout)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .background(Color.secondary.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .disabled(!client.isConnected)
+                    .help("Attach files, images, or clipboard screenshots")
+
+                    // Execution Mode dropdown (BUILD / PLAN / EXPLORE)
+                    Menu {
+                        Picker("Mode", selection: Binding(
+                            get: { client.activeMode },
+                            set: { client.selectMode($0) }
+                        )) {
+                            ForEach(client.modes) { m in
+                                Label(
+                                    m.description.isEmpty ? m.badge : "\(m.badge) — \(m.description)",
+                                    systemImage: modeIcon(m.name)
+                                )
+                                .tag(m.name)
+                            }
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: modeIcon(client.activeMode))
+                                .font(.caption2)
+                                .foregroundStyle(modeColor(client.activeMode))
+                            Text(activeModeSummary?.badge ?? client.activeMode.uppercased())
+                                .font(.caption.bold())
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Color.secondary.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .disabled(!client.isConnected || client.isBusy)
+                    .help("Execution mode (\(client.activeMode.uppercased()))")
+
+                    // Agent selector dropdown (DEFAULT ReAct Loop Engineer + custom agents + Add/Manage)
+                    Menu {
+                        Picker("Agent", selection: Binding(
+                            get: { client.activeAgent },
+                            set: { client.selectAgent($0) }
+                        )) {
+                            ForEach(client.agents) { ag in
+                                Label(
+                                    ag.description.isEmpty ? ag.badge : "\(ag.badge) — \(ag.description)",
+                                    systemImage: ag.name == "default" ? "sparkles" : (ag.readOnly ? "eye" : "person.crop.circle")
+                                )
+                                .tag(ag.name)
+                            }
+                        }
+                        .pickerStyle(.inline)
+
+                        Divider()
+
+                        Button {
+                            onOpenAgents(true)
+                        } label: {
+                            Label("Add New Agent…", systemImage: "plus.circle")
+                        }
+
+                        Button {
+                            onOpenAgents(false)
+                        } label: {
+                            Label("Manage Agents…", systemImage: "slider.horizontal.3")
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: client.activeAgent == "default" ? "sparkles" : "person.crop.circle")
+                                .font(.caption2)
+                                .foregroundStyle(client.activeAgent == "default" ? Color.purple : Color.cyan)
+                            Text(activeAgentSummary?.badge ?? client.activeAgent.uppercased())
+                                .font(.caption.bold())
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Color.secondary.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .disabled(!client.isConnected || client.isBusy)
+                    .help("Select or manage agents (\(client.activeAgent))")
+
+                    // Model dropdown
+                    Menu {
+                        if client.discoveredModels.isEmpty {
+                            Text(client.activeModel)
+                        } else {
+                            ForEach(client.discoveredModels.prefix(35)) { m in
+                                Button {
+                                    client.selectModel(m.id)
+                                } label: {
+                                    HStack {
+                                        Text(m.id)
+                                        if m.id == client.activeModel {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            client.refreshModels()
+                        } label: {
+                            Label("Refresh Local & Cloud Models", systemImage: "arrow.clockwise")
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "cpu")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(compactModelLabel)
+                                .font(.caption)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: 165, alignment: .leading)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Color.secondary.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .disabled(!client.isConnected || client.isBusy)
+                    .help("Model: \(client.activeModel)")
+
+                    // Effort level dropdown
+                    Menu {
+                        Picker("Effort Level", selection: Binding(
+                            get: { client.effortLevel },
+                            set: { client.selectEffort($0) }
+                        )) {
+                            ForEach(EffortLevel.allCases) { level in
+                                Label("\(level.label) — \(level.subtitle)", systemImage: level.icon)
+                                    .tag(level)
+                            }
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: client.effortLevel.icon)
+                                .font(.caption)
+                                .foregroundStyle(effortColor(client.effortLevel))
+                            Text(client.effortLevel.shortLabel)
+                                .font(.caption)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Color.secondary.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .disabled(!client.isConnected || client.isBusy)
+                    .help("Reasoning effort: \(client.effortLevel.subtitle)")
+
+                    // MCP servers selector dropdown (connect / disconnect / add / manage)
+                    Menu {
+                        if client.mcpServers.isEmpty {
+                            Text("No MCP servers configured")
+                        } else {
+                            ForEach(client.mcpServers) { srv in
+                                Button {
+                                    client.toggleMcpServer(srv)
+                                } label: {
+                                    let enabledTools = srv.tools.filter(\.enabled).count
+                                    let stateTag = srv.status == "connected"
+                                        ? "✓ \(srv.name) (\(enabledTools)/\(srv.toolCount) tools)"
+                                        : (srv.status == "error" ? "✗ \(srv.name) (error)" : "○ \(srv.name) (off)")
+                                    Text(stateTag)
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            onOpenMcp(true)
+                        } label: {
+                            Label("Add MCP Server (JSON)…", systemImage: "plus.circle")
+                        }
+                        Button {
+                            onOpenMcp(false)
+                        } label: {
+                            Label("Manage MCP Servers & Tools…", systemImage: "slider.horizontal.3")
+                        }
+                        Divider()
+                        Button {
+                            client.reloadMcp()
+                        } label: {
+                            Label("Reload All MCP Servers", systemImage: "arrow.clockwise")
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(composerMcpDotColor)
+                                .frame(width: 6, height: 6)
+                            Text(composerMcpLabel)
+                                .font(.caption)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Color.secondary.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .disabled(!client.isConnected)
+                    .help("Toggle or reload MCP servers")
+
+                    Spacer()
+
                     if client.isBusy {
                         Button {
                             client.abort()
                         } label: {
                             Label("Stop", systemImage: "stop.fill")
+                                .font(.caption.bold())
                         }
                         .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
                         .tint(.red)
                         .keyboardShortcut(.cancelAction)
                     } else {
                         Button {
                             onSend()
                         } label: {
-                            Label("Send", systemImage: "paperplane.fill")
+                            Label("Send", systemImage: "arrow.up.circle.fill")
+                                .font(.caption.bold())
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !client.isConnected)
+                        .controlSize(.small)
+                        .disabled(!canSend)
                         .keyboardShortcut(.return, modifiers: .command)
                     }
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+            }
+            .background(Color(nsColor: .textBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.28), lineWidth: isDropTargeted ? 2 : 1)
+            )
+            .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
+                for provider in providers {
+                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                        if let data = item as? Data,
+                           let url = URL(dataRepresentation: data, relativeTo: nil) {
+                            Task { @MainActor in
+                                client.addAttachment(from: url)
+                            }
+                        } else if let url = item as? URL {
+                            Task { @MainActor in
+                                client.addAttachment(from: url)
+                            }
+                        }
+                    }
+                }
+                return true
             }
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private func modeIcon(_ mode: String) -> String {
+        switch mode {
+        case "plan": return "doc.text.magnifyingglass"
+        case "explore": return "binoculars"
+        default: return "hammer"
+        }
+    }
+
+    private func modeColor(_ mode: String) -> Color {
+        switch mode {
+        case "plan": return .orange
+        case "explore": return .cyan
+        default: return .green
+        }
+    }
+
+    private func effortColor(_ level: EffortLevel) -> Color {
+        switch level {
+        case .off: return .secondary
+        case .low: return .green
+        case .medium: return .blue
+        case .high: return .purple
+        }
     }
 }
+
+// MARK: - Bottom Statusline
 
 private struct StatuslineBar: View {
     @ObservedObject var client: AnvilClient
@@ -560,6 +1319,8 @@ private struct StatuslineBar: View {
         .background(Color(nsColor: .windowBackgroundColor))
     }
 }
+
+// MARK: - Permission Sheet & Empty State
 
 private struct PermissionSheetView: View {
     let request: PermissionPrompt
@@ -616,9 +1377,9 @@ private struct EmptyStateView: View {
             Image(systemName: "hammer.circle.fill")
                 .font(.system(size: 44))
                 .foregroundStyle(.cyan)
-            Text("Anvil — Local Agentic Harness")
+            Text("Anvil — \(URL(fileURLWithPath: client.workspacePath).lastPathComponent)")
                 .font(.title2.bold())
-            Text("Connected to \(client.activeModel) • \(client.nativeRustActive ? "Rust native core active" : "JS mode")")
+            Text("\(client.activeMode.uppercased()) • \(client.activeAgent.uppercased()) • \(client.activeModel) • Effort: \(client.effortLevel.label) • \(client.nativeRustActive ? "Rust native core" : "JS mode")")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             HStack(spacing: 10) {

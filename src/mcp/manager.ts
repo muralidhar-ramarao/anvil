@@ -3,16 +3,19 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { interpolateEnv } from "../config/loader.js";
 import { scrubChildEnv } from "../security/env.js";
 import type {
   McpPromptInfo,
   McpResourceInfo,
   McpServerConfig,
   McpServerState,
+  McpServerTestOutcome,
   McpToolInfo,
   ToolDefinition,
   ToolResult,
 } from "../types.js";
+import { formatMcpParametersSummary } from "./config-store.js";
 
 function sanitizeToolSegment(str: string): string {
   return str.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -31,13 +34,25 @@ interface ActiveConnection {
 export class McpManager extends EventEmitter {
   private readonly connections = new Map<string, ActiveConnection>();
   private configs: Record<string, McpServerConfig> = {};
+  private sources: Record<string, "global" | "project" | "config"> = {};
 
   constructor(private readonly cwd: string) {
     super();
   }
 
-  async initialize(servers: Record<string, McpServerConfig>): Promise<void> {
+  setSources(sources: Record<string, "global" | "project" | "config">): void {
+    this.sources = { ...sources };
+    for (const [name, conn] of this.connections.entries()) {
+      conn.state.source = this.sources[name];
+    }
+  }
+
+  async initialize(
+    servers: Record<string, McpServerConfig>,
+    sources?: Record<string, "global" | "project" | "config">
+  ): Promise<void> {
     this.configs = { ...servers };
+    if (sources) this.sources = { ...sources };
     const entries = Object.entries(this.configs).filter(
       ([, cfg]) => cfg.enabled !== false
     );
@@ -51,11 +66,14 @@ export class McpManager extends EventEmitter {
     for (const [name, cfg] of Object.entries(this.configs)) {
       const conn = this.connections.get(name);
       if (conn) {
+        conn.state.config = cfg;
+        conn.state.source = this.sources[name];
         states.push(conn.state);
       } else {
         states.push({
           name,
           config: cfg,
+          source: this.sources[name],
           status: "disconnected",
           tools: [],
           resources: [],
@@ -70,8 +88,87 @@ export class McpManager extends EventEmitter {
     return this.connections.get(name)?.state;
   }
 
-  async addAndConnect(name: string, config: McpServerConfig): Promise<McpServerState> {
+  updateServerConfig(name: string, patch: Partial<McpServerConfig>): void {
+    const existing = this.configs[name];
+    if (!existing) return;
+    const updated: McpServerConfig = { ...existing, ...patch };
+    this.configs[name] = updated;
+    const conn = this.connections.get(name);
+    if (conn) {
+      conn.state.config = updated;
+    }
+    this.emit("updated", this.getServerStates());
+  }
+
+  async removeServer(name: string): Promise<void> {
+    await this.disconnectServer(name);
+    delete this.configs[name];
+    delete this.sources[name];
+    this.emit("updated", this.getServerStates());
+  }
+
+  /**
+   * Ephemeral dry-run connection test for a candidate MCP server config (does not mutate active servers).
+   */
+  async testServerConfig(
+    name: string,
+    rawConfig: McpServerConfig
+  ): Promise<McpServerTestOutcome> {
+    const started = Date.now();
+    const interpolated = interpolateEnv(rawConfig, process.env);
+    const cfg: McpServerConfig = {
+      ...interpolated,
+      timeoutMs: Math.min(interpolated.timeoutMs ?? 15_000, 15_000),
+    };
+    let transport: { close: () => Promise<void> } | null = null;
+    try {
+      const opened = await this.openTransportAndConnect(name, cfg);
+      transport = opened.transport;
+      const [tools, resources, prompts] = await Promise.all([
+        this.discoverTools(name, opened.client),
+        this.discoverResources(name, opened.client),
+        this.discoverPrompts(name, opened.client),
+      ]);
+      return {
+        name,
+        ok: true,
+        durationMs: Date.now() - started,
+        tools: tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          parametersSummary: formatMcpParametersSummary(t.inputSchema),
+        })),
+        resourcesCount: resources.length,
+        promptsCount: prompts.length,
+      };
+    } catch (err) {
+      return {
+        name,
+        ok: false,
+        durationMs: Date.now() - started,
+        error: err instanceof Error ? err.message : String(err),
+        tools: [],
+        resourcesCount: 0,
+        promptsCount: 0,
+      };
+    } finally {
+      if (transport) {
+        try {
+          await transport.close();
+        } catch {
+          // ignore close errors
+        }
+      }
+    }
+  }
+
+  async addAndConnect(
+    name: string,
+    config: McpServerConfig,
+    source?: "global" | "project" | "config"
+  ): Promise<McpServerState> {
     this.configs[name] = config;
+    if (source) this.sources[name] = source;
     return this.connectServer(name, config);
   }
 
@@ -88,6 +185,7 @@ export class McpManager extends EventEmitter {
     const state: McpServerState = {
       name,
       config,
+      source: this.sources[name],
       status: "connecting",
       tools: [],
       resources: [],
@@ -316,17 +414,26 @@ export class McpManager extends EventEmitter {
   }
 
   /**
-   * Converts all discovered MCP tools into first-class Anvil ToolDefinitions.
+   * Converts all enabled discovered MCP tools into first-class Anvil ToolDefinitions.
    */
   toToolDefinitions(): ToolDefinition[] {
-    return this.getAllTools().map((info) => ({
-      name: info.qualifiedName,
-      description: `[MCP:${info.server}] ${info.description}`,
-      parameters: info.inputSchema,
-      category: "mcp",
-      getTarget: () => `${info.server}:${info.name}`,
-      execute: async (input) => this.callTool(info.server, info.name, input),
-    }));
+    const out: ToolDefinition[] = [];
+    for (const conn of this.connections.values()) {
+      if (conn.state.status !== "connected") continue;
+      const disabled = new Set(conn.state.config.disabledTools ?? []);
+      for (const info of conn.state.tools) {
+        if (disabled.has(info.name) || disabled.has(info.qualifiedName)) continue;
+        out.push({
+          name: info.qualifiedName,
+          description: `[MCP:${info.server}] ${info.description}`,
+          parameters: info.inputSchema,
+          category: "mcp",
+          getTarget: () => `${info.server}:${info.name}`,
+          execute: async (input) => this.callTool(info.server, info.name, input),
+        });
+      }
+    }
+    return out;
   }
 
   async callTool(

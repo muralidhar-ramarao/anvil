@@ -100,6 +100,8 @@ export interface ToolSchema {
   parameters: Record<string, unknown>; // JSON Schema
 }
 
+export type EffortLevel = "off" | "low" | "medium" | "high";
+
 export interface ModelCallParams {
   model: string;
   provider: string;
@@ -109,6 +111,7 @@ export interface ModelCallParams {
   temperature?: number;
   maxTokens?: number;
   thinkingBudget?: number;
+  effort?: EffortLevel;
   headers?: Record<string, string>;
   extraBody?: Record<string, unknown>;
   signal?: AbortSignal;
@@ -228,6 +231,7 @@ export interface McpServerConfig {
   enabled?: boolean;
   timeoutMs?: number;
   autoApprove?: string[]; // tool names auto-approved for this server
+  disabledTools?: string[]; // short or qualified tool names disabled for this server
 }
 
 export interface McpToolInfo {
@@ -260,6 +264,7 @@ export interface McpPromptInfo {
 export interface McpServerState {
   name: string;
   config: McpServerConfig;
+  source?: "global" | "project" | "config";
   status: "disconnected" | "connecting" | "connected" | "error";
   error?: string;
   tools: McpToolInfo[];
@@ -268,20 +273,52 @@ export interface McpServerState {
   connectedAt?: number;
 }
 
+export interface McpServerTestOutcome {
+  name: string;
+  ok: boolean;
+  durationMs: number;
+  error?: string;
+  tools: Array<{
+    name: string;
+    description: string;
+    parametersSummary: string;
+  }>;
+  resourcesCount: number;
+  promptsCount: number;
+}
+
+export type ExecutionMode = "build" | "plan" | "explore";
+
+export interface ModeProfile {
+  name: ExecutionMode;
+  badge: string;
+  color: string;
+  description: string;
+  readOnly: boolean;
+  promptOverlay?: string;
+  deniedTools?: string[];
+  permissions?: PermissionRule[];
+}
+
 export interface AgentProfile {
   name: string;
   description: string;
   systemPrompt: string;
   model?: string; // optional override e.g. "anthropic/claude-sonnet-4-5"
+  effort?: EffortLevel;
   temperature?: number;
   maxTokens?: number;
   thinkingBudget?: number;
   allowedTools?: string[]; // glob or exact tool names
   deniedTools?: string[];
+  allowedMcpServers?: string[]; // undefined = all servers; [] = none; [...] = selected servers
   permissions?: PermissionRule[];
   color?: string;
   badge?: string;
   readOnly?: boolean;
+  enabled?: boolean;
+  source?: "builtin" | "global" | "project" | "config" | "extension";
+  filePath?: string;
 }
 
 export interface SessionNode {

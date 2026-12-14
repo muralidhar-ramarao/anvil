@@ -19,7 +19,7 @@ program
   .description(
     "Hybrid TypeScript + Rust extensible agentic coding harness with native PTY, hashline edits, universal model routing, full MCP support, Pi-style extensions, and macOS GUI RPC"
   )
-  .version("0.3.1")
+  .version("0.4.0")
   .argument("[prompt...]", "Optional initial prompt (runs interactively unless -p/--print is passed)")
   .option("-m, --model <spec>", "Model spec or alias (e.g. anthropic/claude-sonnet-4-5, ollama/qwen2.5-coder:14b, fast)")
   .option("-a, --agent <name>", "Initial agent profile (build, plan, explore, or custom)")
@@ -28,7 +28,7 @@ program
   .option("--yolo", "Auto-approve tool execution (still respects explicit deny & PLAN rules)")
   .option("--trust", "Trust this workspace for the current run (enables project MCP servers, extensions, and rules)")
   .option("-c, --continue", "Resume the most recent session in this workspace")
-  .option("-r, --resume <sessionId>", "Resume a specific session by ID")
+  .option("-r, --resume [sessionId]", "Resume a specific session by ID, or open the interactive session picker if omitted")
   .option("--cwd <dir>", "Working directory (default: current directory)")
   .option("--config <path>", "Path to custom anvil.json / anvil.jsonc")
   .option("--mcp-config <path>", "Path to additional MCP server JSON config")
@@ -40,10 +40,12 @@ program
     if (opts.agent) cliOverrides.defaultAgent = opts.agent;
     if (opts.yolo) cliOverrides.yolo = true;
 
-    let sessionId: string | undefined = opts.resume;
+    let sessionId: string | undefined = typeof opts.resume === "string" ? opts.resume : undefined;
+    const openSessionPicker = opts.resume === true;
     if (opts.continue && !sessionId) {
       const recent = SessionStore.listSessions(cwd);
-      if (recent.length > 0) sessionId = recent[0].id;
+      const preferred = recent.find((s) => s.messageCount > 0) ?? recent[0];
+      if (preferred) sessionId = preferred.id;
     }
 
     // Read piped stdin if running in headless mode or stdin is not a TTY
@@ -81,6 +83,7 @@ program
       React.createElement(AnvilApp, {
         runtime,
         initialPrompt: promptText || undefined,
+        initialOverlay: openSessionPicker ? "sessions" : undefined,
       })
     );
 
@@ -262,6 +265,8 @@ program
   .option("-a, --agent <name>", "Initial agent profile")
   .option("--yolo", "Auto-approve tool execution")
   .option("--trust", "Trust workspace for this session")
+  .option("-c, --continue", "Resume the most recent non-empty session in this workspace")
+  .option("-r, --resume <sessionId>", "Resume a specific session by ID")
   .option("--cwd <dir>", "Workspace directory")
   .option("--config <path>", "Path to custom anvil.json / anvil.jsonc")
   .option("--mcp-config <path>", "Path to additional MCP server JSON config")
@@ -274,10 +279,18 @@ program
     if (opts.agent) cliOverrides.defaultAgent = opts.agent;
     if (opts.yolo) cliOverrides.yolo = true;
 
+    let sessionId: string | undefined = typeof opts.resume === "string" ? opts.resume : undefined;
+    if (opts.continue && !sessionId) {
+      const recent = SessionStore.listSessions(cwd);
+      const preferred = recent.find((s) => s.messageCount > 0) ?? recent[0];
+      if (preferred) sessionId = preferred.id;
+    }
+
     const runtime = new AnvilRuntime({
       cwd,
       configPath: opts.config,
       mcpConfigPath: opts.mcpConfig,
+      sessionId,
       cliOverrides,
       skipMcp: opts.mcp === false,
       trustWorkspace: Boolean(opts.trust),
