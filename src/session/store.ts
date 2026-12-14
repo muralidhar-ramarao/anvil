@@ -24,6 +24,10 @@ export function generateId(prefix = "n"): string {
   return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
 }
 
+export function generateSessionUuid(): string {
+  return crypto.randomUUID();
+}
+
 export class SessionStore {
   readonly id: string;
   readonly cwd: string;
@@ -47,7 +51,7 @@ export class SessionStore {
 
   constructor(cwd: string, sessionId?: string, customDir?: string) {
     this.cwd = path.resolve(cwd);
-    this.id = sessionId || generateId("ses");
+    this.id = sessionId || generateSessionUuid();
     const sessionsDir =
       customDir || path.join(getDataDir(), "sessions", projectHash(this.cwd));
     fs.mkdirSync(sessionsDir, { recursive: true, mode: 0o700 });
@@ -519,5 +523,16 @@ export class SessionStore {
     }
 
     return summaries.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  static deleteSession(cwd: string, sessionId: string, customDir?: string): boolean {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) {
+      throw new Error(`Invalid session ID "${sessionId}"`);
+    }
+    const dir = customDir || path.join(getDataDir(), "sessions", projectHash(path.resolve(cwd)));
+    const filePath = path.join(dir, `${sessionId}.jsonl`);
+    if (!fs.existsSync(filePath)) return false;
+    fs.unlinkSync(filePath);
+    return true;
   }
 }

@@ -7,9 +7,12 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 INSTALL_TO_APPS=false
-for arg in "$@"; do
-  case "$arg" in
-    --install) INSTALL_TO_APPS=true ;;
+CUSTOM_CLI_SCRIPT=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --install) INSTALL_TO_APPS=true; shift ;;
+    --cli-script) CUSTOM_CLI_SCRIPT="${2:-}"; shift 2 ;;
+    *) shift ;;
   esac
 done
 
@@ -49,7 +52,14 @@ fi
 
 ANVIL_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 NODE_BIN="$(command -v node || true)"
-CLI_SCRIPT="$ANVIL_ROOT/dist/cli.js"
+INSTALLED_CLI="${ANVIL_INSTALL_DIR:-$HOME/.local/share/anvil/runtime}/dist/cli.js"
+if [[ -n "$CUSTOM_CLI_SCRIPT" ]]; then
+  CLI_SCRIPT="$CUSTOM_CLI_SCRIPT"
+elif [[ -f "$INSTALLED_CLI" ]]; then
+  CLI_SCRIPT="$INSTALLED_CLI"
+else
+  CLI_SCRIPT="$ANVIL_ROOT/dist/cli.js"
+fi
 
 cat > "$APP_DIR/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -63,9 +73,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <key>CFBundleIdentifier</key>
   <string>dev.anvil.mac</string>
   <key>CFBundleVersion</key>
-  <string>0.3.1</string>
+  <string>0.4.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.3.1</string>
+  <string>0.4.0</string>
   <key>CFBundleExecutable</key>
   <string>AnvilMac</string>
   <key>CFBundleIconFile</key>

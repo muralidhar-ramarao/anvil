@@ -139,6 +139,13 @@ export class OpenAICompatibleProvider implements ModelProvider {
     if (params.maxTokens !== undefined) {
       body.max_tokens = params.maxTokens;
     }
+    if (
+      params.effort &&
+      params.effort !== "off" &&
+      /^(o1|o3|o4|gpt-5)|reasoner|deepseek-r1|qwq/i.test(params.model)
+    ) {
+      body.reasoning_effort = params.effort;
+    }
     if (params.tools.length > 0) {
       body.tools = params.tools.map((t) => ({
         type: "function",

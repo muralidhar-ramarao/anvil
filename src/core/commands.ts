@@ -2,6 +2,7 @@ import { execSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { EXECUTION_MODES, isExecutionMode } from "../agents/registry.js";
 import { isPathInsideWorkspace, isSensitiveHostPath } from "../security/paths.js";
 import { SessionStore } from "../session/store.js";
 import type { AnvilRuntime } from "./runtime.js";
@@ -17,6 +18,7 @@ export interface CommandResult {
     | "open_model_picker"
     | "open_mcp"
     | "open_sessions"
+    | "hydrate_session"
     | "toggle_thinking"
     | "set_statusline";
   statuslineMode?: StatuslineMode;
@@ -36,7 +38,8 @@ export const BUILTIN_SLASH_COMMANDS: Array<{ name: string; usage: string; descri
   { name: "models", usage: "/models", description: "List discovered models across all providers" },
   { name: "role", usage: "/role [default|plan|smol|slow] [model]", description: "View or assign per-role models (e.g. smol for subagents/compaction)" },
   { name: "native", usage: "/native", description: "Show Rust anvil-core native status (PTY, search, BM25)" },
-  { name: "agent", usage: "/agent [build|plan|explore|<custom>]", description: "Switch active agent mode (or press Tab)" },
+  { name: "mode", usage: "/mode [build|plan|explore]", description: "Switch execution mode (or press Tab for BUILD/PLAN)" },
+  { name: "agent", usage: "/agent [default|<custom>]", description: "Switch active agent profile (ReAct default or custom agents)" },
   { name: "tools", usage: "/tools", description: "List active & deferred tools visible to the current agent" },
   { name: "mcp", usage: "/mcp [reload|resources|prompts|connect <name>|disconnect <name>]", description: "Inspect or hot-reload MCP servers" },
   { name: "reload", usage: "/reload", description: "Hot-reload config, extensions, hooks, and agents" },
@@ -263,7 +266,7 @@ export async function executeSlashCommand(
         output: [
           `Statusline Snapshot:`,
           `  cwd:    ${shortenHome(runtime.cwd)}${branch ? ` (${branch})` : ""}`,
-          `  agent:  ${runtime.getActiveAgent().name.toUpperCase()}  |  model: ${runtime.getActiveModel()}`,
+          `  mode:   ${runtime.getActiveMode().toUpperCase()}  |  agent: ${runtime.getActiveAgentRaw().name.toUpperCase()}  |  model: ${runtime.getActiveModel()}`,
           `  tokens: in ${fmtTok(usage.inputTokens)} / out ${fmtTok(usage.outputTokens)} / cache ${fmtTok(usage.cacheReadTokens ?? 0)}  |  ctx ~${fmtTok(b.totalEstimatedTokens)}/${fmtTok(b.contextWindow)} (${b.percentUsed}%)`,
           `  cost:   $${(usage.costUsd ?? 0).toFixed(4)}  |  core: ${runtime.native.isAvailable() ? "rust" : "js"}  |  MCP: ${connectedMcp}/${mcpStates.length}  |  todos: ${openTodos}`,
           "",
@@ -282,10 +285,10 @@ export async function executeSlashCommand(
 
       return {
         output: [
-          `Anvil v0.2.0 — Session Status`,
+          `Anvil v0.4.0 — Session Status`,
           `  Session ID:   ${runtime.session.id}`,
           `  Workspace:    ${shortenHome(runtime.cwd)}${branch ? ` (branch: ${branch})` : ""}`,
-          `  Agent:        ${runtime.getActiveAgent().name} (${runtime.getActiveAgent().readOnly ? "read-only" : "read-write"}) | YOLO: ${runtime.permissions.isYolo() ? "ON" : "OFF"}`,
+          `  Mode / Agent: ${runtime.getActiveMode().toUpperCase()} / ${runtime.getActiveAgentRaw().name} (${runtime.getActiveAgent().readOnly ? "read-only" : "read-write"}) | YOLO: ${runtime.permissions.isYolo() ? "ON" : "OFF"}`,
           `  Active Model: ${runtime.getActiveModel()}`,
           `  Native Core:  ${nativeSt.available ? `Rust anvil-core v${nativeSt.version} (${nativeSt.features.join(", ")})` : "Node.js fallback"}`,
           `  Context:      ${formatBar(b.percentUsed, 20)} (~${fmtTok(b.totalEstimatedTokens)}/${fmtTok(b.contextWindow)})`,
@@ -520,18 +523,46 @@ export async function executeSlashCommand(
       };
     }
 
+    case "mode": {
+      if (!args) {
+        const current = runtime.getActiveMode();
+        const list = runtime.agents
+          .listModes()
+          .map(
+            (m) =>
+              `  ${m.name === current ? "*" : " "} ${m.name.padEnd(10)} ${m.description}`
+          );
+        return { output: `Execution Modes (press Tab to toggle BUILD/PLAN):\n${list.join("\n")}` };
+      }
+      const normalizedMode = args.trim().toLowerCase();
+      if (!isExecutionMode(normalizedMode)) {
+        return { output: `Unknown mode "${args}". Available modes: build, plan, explore` };
+      }
+      const next = runtime.setActiveMode(normalizedMode);
+      const profile = EXECUTION_MODES[next];
+      return { output: `Switched execution mode to: ${profile.badge} (${profile.description})` };
+    }
+
     case "agent": {
       if (!args) {
+        const activeName = runtime.getActiveAgentRaw().name;
         const list = runtime.agents
           .list()
           .map(
             (a) =>
-              `  ${a.name === runtime.getActiveAgent().name ? "*" : " "} ${a.name.padEnd(12)} ${a.description}`
+              `  ${a.name === activeName ? "*" : " "} ${a.name.padEnd(14)} ${a.description}`
           );
-        return { output: `Agents (press Tab to cycle):\n${list.join("\n")}` };
+        return { output: `Agents (active mode: ${runtime.getActiveMode().toUpperCase()}):\n${list.join("\n")}` };
       }
-      const next = runtime.setActiveAgent(args);
-      return { output: `Switched to agent: ${next.name} (${next.description})` };
+      const normalized = args.trim().toLowerCase();
+      if (isExecutionMode(normalized)) {
+        const nextMode = runtime.setActiveMode(normalized);
+        const profile = EXECUTION_MODES[nextMode];
+        return { output: `Switched execution mode to: ${profile.badge} (${profile.description})` };
+      }
+      runtime.setActiveAgent(args);
+      const raw = runtime.getActiveAgentRaw();
+      return { output: `Switched to agent: ${raw.name} (${raw.description})` };
     }
 
     case "mcp": {
@@ -681,7 +712,7 @@ export async function executeSlashCommand(
     case "sessions": {
       if (args) {
         runtime.switchSession(args);
-        return { output: `Switched to session ${args}.` };
+        return { output: `Switched to session ${args}.`, action: "hydrate_session" };
       }
       return { action: "open_sessions" };
     }
@@ -689,12 +720,19 @@ export async function executeSlashCommand(
     case "resume": {
       if (args) {
         runtime.switchSession(args);
-        return { output: `Resumed session ${args}.` };
+        return { output: `Resumed session ${args}.`, action: "hydrate_session" };
       }
       const list = SessionStore.listSessions(runtime.cwd);
-      if (list.length === 0) return { output: "No saved sessions for this workspace." };
-      runtime.switchSession(list[0].id);
-      return { output: `Resumed latest session ${list[0].id} ("${list[0].title}").` };
+      const preferred =
+        list.find((s) => s.id !== runtime.session.id && s.messageCount > 0) ??
+        list.find((s) => s.messageCount > 0) ??
+        list[0];
+      if (!preferred) return { output: "No saved sessions for this workspace." };
+      runtime.switchSession(preferred.id);
+      return {
+        output: `Resumed session ${preferred.id} ("${preferred.title}").`,
+        action: "hydrate_session",
+      };
     }
 
     case "new":

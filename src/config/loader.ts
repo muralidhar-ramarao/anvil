@@ -35,7 +35,7 @@ const ProviderConfigSchema = z.object({
   enabled: z.boolean().optional(),
 });
 
-const McpServerConfigSchema = z.object({
+export const McpServerConfigSchema = z.object({
   transport: z.enum(["stdio", "http", "sse", "auto"]).optional(),
   command: z.string().optional(),
   args: z.array(z.string()).optional(),
@@ -46,6 +46,7 @@ const McpServerConfigSchema = z.object({
   enabled: z.boolean().optional(),
   timeoutMs: z.number().optional(),
   autoApprove: z.array(z.string()).optional(),
+  disabledTools: z.array(z.string()).optional(),
 });
 
 const PartialConfigSchema = z
@@ -192,6 +193,7 @@ export interface LoadedConfigResult {
   projectInstructions: string;
   trusted: boolean;
   untrustedSkipped: string[];
+  mcpServerSources: Record<string, "global" | "project" | "config">;
 }
 
 export function loadConfig(options: LoadConfigOptions): LoadedConfigResult {
@@ -199,6 +201,7 @@ export function loadConfig(options: LoadConfigOptions): LoadedConfigResult {
   const globalDir = getGlobalConfigDir();
   const loadedFiles: string[] = [];
   const untrustedSkipped: string[] = [];
+  const mcpServerSources: Record<string, "global" | "project" | "config"> = {};
   const trusted =
     options.trustWorkspace === true || isWorkspaceTrusted(options.cwd, env);
 
@@ -253,6 +256,12 @@ export function loadConfig(options: LoadConfigOptions): LoadedConfigResult {
       }
     }
 
+    if (isTrustedSource && data.mcpServers) {
+      for (const name of Object.keys(data.mcpServers)) {
+        mcpServerSources[name] = "config";
+      }
+    }
+
     config = {
       ...config,
       defaultModel: data.defaultModel ?? config.defaultModel,
@@ -302,14 +311,15 @@ export function loadConfig(options: LoadConfigOptions): LoadedConfigResult {
   for (const file of explicitFiles) applyConfigFile(file, true);
 
   // Also load Claude/OpenCode-compatible `.mcp.json` or custom `--mcp-config`
-  const mcpEntries: Array<{ file: string; allow: boolean }> = [
-    { file: path.join(globalDir, "mcp.json"), allow: true },
-    { file: path.join(options.cwd, ".mcp.json"), allow: trusted },
+  const mcpEntries: Array<{ file: string; allow: boolean; source: "global" | "project" | "config" }> = [
+    { file: path.join(globalDir, "mcp.json"), allow: true, source: "global" },
+    { file: path.join(options.cwd, ".mcp.json"), allow: trusted, source: "project" },
   ];
   if (options.mcpConfigPath) {
     mcpEntries.push({
       file: path.resolve(options.cwd, options.mcpConfigPath),
       allow: true,
+      source: "config",
     });
   }
   for (const entry of mcpEntries) {
@@ -327,7 +337,68 @@ export function loadConfig(options: LoadConfigOptions): LoadedConfigResult {
       McpServerConfig
     >;
     if (servers && typeof servers === "object") {
+      for (const name of Object.keys(servers)) {
+        mcpServerSources[name] = entry.source;
+      }
       config.mcpServers = mergeMcpServers(config.mcpServers, servers);
+    }
+  }
+
+  // Shared settings.json (CLI + macOS GUI): tracks MCP enabled/disabledTools, agent enabled/overrides, and permissions
+  const settingsEntries: Array<{ file: string; allow: boolean }> = [
+    { file: path.join(globalDir, "settings.json"), allow: true },
+    { file: path.join(options.cwd, ".anvil", "settings.json"), allow: trusted },
+  ];
+  for (const entry of settingsEntries) {
+    if (!fs.existsSync(entry.file)) continue;
+    if (!entry.allow) {
+      untrustedSkipped.push(`.anvil/settings.json`);
+      continue;
+    }
+    const raw = readJsoncFile(entry.file);
+    if (!raw) continue;
+    loadedFiles.push(entry.file);
+    const interpolated = interpolateEnv(raw, env);
+
+    // Apply permission rules
+    if (Array.isArray(interpolated.permissions)) {
+      const validRules = interpolated.permissions
+        .map((r) => PermissionRuleSchema.safeParse(r))
+        .filter((p): p is { success: true; data: z.infer<typeof PermissionRuleSchema> } => p.success)
+        .map((p) => p.data as PermissionRule);
+      if (validRules.length > 0) {
+        config.permissions = [...validRules, ...config.permissions];
+      }
+    }
+
+    // Apply MCP server toggles / disabledTools overrides onto configured servers
+    if (interpolated.mcpServers && typeof interpolated.mcpServers === "object") {
+      for (const [name, patch] of Object.entries(
+        interpolated.mcpServers as Record<string, Partial<McpServerConfig>>
+      )) {
+        if (!patch || typeof patch !== "object") continue;
+        if (config.mcpServers[name]) {
+          config.mcpServers[name] = {
+            ...config.mcpServers[name],
+            ...(typeof patch.enabled === "boolean" ? { enabled: patch.enabled } : {}),
+            ...(Array.isArray(patch.disabledTools) ? { disabledTools: patch.disabledTools } : {}),
+            ...(Array.isArray(patch.autoApprove) ? { autoApprove: patch.autoApprove } : {}),
+          };
+        }
+      }
+    }
+
+    // Apply agent enable/disable & overrides
+    if (interpolated.agents && typeof interpolated.agents === "object") {
+      for (const [name, patch] of Object.entries(
+        interpolated.agents as Record<string, Partial<AgentProfile>>
+      )) {
+        if (!patch || typeof patch !== "object") continue;
+        config.agents[name] = {
+          ...(config.agents[name] ?? {}),
+          ...patch,
+        };
+      }
     }
   }
 
@@ -364,7 +435,14 @@ export function loadConfig(options: LoadConfigOptions): LoadedConfigResult {
     config.instructions
   );
 
-  return { config, loadedFiles, projectInstructions, trusted, untrustedSkipped };
+  return {
+    config,
+    loadedFiles,
+    projectInstructions,
+    trusted,
+    untrustedSkipped,
+    mcpServerSources,
+  };
 }
 
 function loadProjectInstructions(

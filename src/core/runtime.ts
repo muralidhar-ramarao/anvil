@@ -3,7 +3,11 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AgentRegistry } from "../agents/registry.js";
+import {
+  AgentRegistry,
+  composeEffectiveProfile,
+  isExecutionMode,
+} from "../agents/registry.js";
 import { loadConfig } from "../config/loader.js";
 import { ExtensionHost, type LoadedExtensionInfo } from "../extensions/host.js";
 import { McpManager } from "../mcp/manager.js";
@@ -25,6 +29,8 @@ import type {
   AgentProfile,
   AnvilConfig,
   ContentPart,
+  EffortLevel,
+  ExecutionMode,
   FileSnapshot,
   Message,
   ModelCallParams,
@@ -35,6 +41,21 @@ import type {
   ToolResult,
   ToolUsePart,
 } from "../types.js";
+
+const EFFORT_BUDGET_MAP: Record<EffortLevel, number> = {
+  off: 0,
+  low: 2048,
+  medium: 8192,
+  high: 24576,
+};
+
+function effortFromBudget(budget?: number): EffortLevel {
+  if (budget === undefined) return "medium";
+  if (budget <= 0) return "off";
+  if (budget <= 3072) return "low";
+  if (budget <= 12288) return "medium";
+  return "high";
+}
 
 export interface RuntimeOptions {
   cwd: string;
@@ -75,9 +96,11 @@ export interface RuntimeEventMap {
   "todos_updated": { todos: TodoItem[] };
   "mcp_updated": { servers: McpServerState[] };
   "state_changed": {
+    mode: ExecutionMode;
     model: string;
     agent: AgentProfile;
     yolo: boolean;
+    effort: EffortLevel;
     sessionId: string;
   };
 }
@@ -89,6 +112,7 @@ export class AnvilRuntime extends EventEmitter {
   projectInstructions: string;
   workspaceTrusted: boolean;
   untrustedSkipped: string[];
+  mcpServerSources: Record<string, "global" | "project" | "config">;
 
   readonly native: NativeBridge;
   readonly router: ModelRouter;
@@ -100,7 +124,10 @@ export class AnvilRuntime extends EventEmitter {
   session: SessionStore;
 
   private activeModel: string;
+  private activeMode: ExecutionMode;
   private activeAgentName: string;
+  private effortLevel: EffortLevel;
+  private effortExplicit = false;
   private prompter?: PermissionPrompter;
   private activeAbortController: AbortController | null = null;
   private isRunning = false;
@@ -125,13 +152,22 @@ export class AnvilRuntime extends EventEmitter {
     this.projectInstructions = loaded.projectInstructions;
     this.workspaceTrusted = loaded.trusted;
     this.untrustedSkipped = loaded.untrustedSkipped;
+    this.mcpServerSources = loaded.mcpServerSources;
 
     this.activeModel = this.config.roles.default || this.config.defaultModel;
-    this.activeAgentName = this.config.defaultAgent;
+    if (isExecutionMode(this.config.defaultAgent)) {
+      this.activeMode = this.config.defaultAgent;
+      this.activeAgentName = "default";
+    } else {
+      this.activeMode = "build";
+      this.activeAgentName = this.config.defaultAgent || "default";
+    }
+    this.effortLevel = effortFromBudget(this.config.thinkingBudget);
 
     this.native = getNativeBridge();
     this.router = new ModelRouter(this.config);
     this.mcp = new McpManager(this.cwd);
+    this.mcp.setSources(this.mcpServerSources);
     this.extensions = new ExtensionHost(
       this.cwd,
       this.config,
@@ -166,7 +202,7 @@ export class AnvilRuntime extends EventEmitter {
     const extInfo = await this.reloadExtensions();
 
     if (!this.options.skipMcp && Object.keys(this.config.mcpServers).length > 0) {
-      await this.mcp.initialize(this.config.mcpServers);
+      await this.mcp.initialize(this.config.mcpServers, this.mcpServerSources);
     }
     this.tools.setMcpTools(this.mcp.toToolDefinitions());
 
@@ -196,12 +232,24 @@ export class AnvilRuntime extends EventEmitter {
     };
   }
 
+  async reloadMcpFromDisk(): Promise<McpServerState[]> {
+    await this.reloadExtensions();
+    await this.mcp.closeAll();
+    if (!this.options.skipMcp && Object.keys(this.config.mcpServers).length > 0) {
+      await this.mcp.initialize(this.config.mcpServers, this.mcpServerSources);
+    }
+    this.tools.setMcpTools(this.mcp.toToolDefinitions());
+    const states = this.mcp.getServerStates();
+    this.emit("mcp_updated", { servers: states });
+    return states;
+  }
+
   async trustCurrentWorkspace(): Promise<string> {
     const canonical = trustWorkspace(this.cwd);
     this.workspaceTrusted = true;
     await this.reloadExtensions();
     if (!this.options.skipMcp && Object.keys(this.config.mcpServers).length > 0) {
-      await this.mcp.initialize(this.config.mcpServers);
+      await this.mcp.initialize(this.config.mcpServers, this.mcpServerSources);
     }
     this.tools.setMcpTools(this.mcp.toToolDefinitions());
     this.emitStateChanged();
@@ -243,12 +291,12 @@ export class AnvilRuntime extends EventEmitter {
   }
 
   getActiveModel(): string {
-    const agent = this.getActiveAgent();
-    if (agent.model) return this.router.resolveSpec(agent.model).spec;
-    if (agent.name === "plan" && this.config.roles.plan) {
+    const rawAgent = this.getActiveAgentRaw();
+    if (rawAgent.model) return this.router.resolveSpec(rawAgent.model).spec;
+    if (this.activeMode === "plan" && this.config.roles.plan) {
       return this.router.resolveSpec(this.config.roles.plan).spec;
     }
-    if (agent.name === "explore" && this.config.roles.smol) {
+    if (this.activeMode === "explore" && this.config.roles.smol) {
       return this.router.resolveSpec(this.config.roles.smol).spec;
     }
     return this.activeModel;
@@ -261,31 +309,80 @@ export class AnvilRuntime extends EventEmitter {
     this.emitStateChanged();
   }
 
-  getActiveAgent(): AgentProfile {
+  getActiveMode(): ExecutionMode {
+    return this.activeMode;
+  }
+
+  setActiveMode(mode: ExecutionMode): ExecutionMode {
+    if (!isExecutionMode(mode)) {
+      throw new Error(`Unknown mode "${mode}". Available: build, plan, explore`);
+    }
+    this.activeMode = mode;
+    this.emitStateChanged();
+    return this.activeMode;
+  }
+
+  /**
+   * Returns the selected Agent profile (`default` or custom agent) without mode overlay.
+   */
+  getActiveAgentRaw(): AgentProfile {
     return this.agents.get(this.activeAgentName);
   }
 
+  /**
+   * Returns the effective composed profile (active Agent + active Mode safety/prompt overlay).
+   */
+  getActiveAgent(): AgentProfile {
+    return composeEffectiveProfile(this.getActiveAgentRaw(), this.activeMode);
+  }
+
   setActiveAgent(name: string): AgentProfile {
-    if (!this.agents.has(name)) {
+    const normalized = name.trim().toLowerCase();
+    // Backward compatibility: allow `build`, `plan`, `explore` to switch Execution Mode
+    if (isExecutionMode(normalized)) {
+      this.activeMode = normalized;
+      this.emitStateChanged();
+      return this.getActiveAgent();
+    }
+    if (!this.agents.has(normalized)) {
       throw new Error(
         `Unknown agent "${name}". Available: ${this.agents.list().map((a) => a.name).join(", ")}`
       );
     }
-    this.activeAgentName = name;
+    this.activeAgentName = normalized;
+    const raw = this.getActiveAgentRaw();
+    if (raw.effort) {
+      this.effortLevel = raw.effort;
+      this.effortExplicit = true;
+      this.config.thinkingBudget = EFFORT_BUDGET_MAP[raw.effort];
+    }
     this.emitStateChanged();
     return this.getActiveAgent();
   }
 
   cycleAgent(): AgentProfile {
-    const next = this.agents.cyclePrimary(this.activeAgentName);
-    this.activeAgentName = next.name;
+    this.activeMode = this.activeMode === "build" ? "plan" : "build";
     this.emitStateChanged();
-    return next;
+    return this.getActiveAgent();
   }
 
   setYolo(enabled: boolean): void {
     this.config.yolo = enabled;
     this.permissions.setYolo(enabled);
+    this.emitStateChanged();
+  }
+
+  getEffort(): EffortLevel {
+    return this.effortLevel;
+  }
+
+  setEffort(level: EffortLevel): void {
+    if (!(["off", "low", "medium", "high"] as const).includes(level)) {
+      throw new Error(`Invalid effort level "${level}". Expected: off, low, medium, high.`);
+    }
+    this.effortLevel = level;
+    this.effortExplicit = true;
+    this.config.thinkingBudget = EFFORT_BUDGET_MAP[level];
     this.emitStateChanged();
   }
 
@@ -310,6 +407,17 @@ export class AnvilRuntime extends EventEmitter {
     return this.session;
   }
 
+  deleteSession(sessionId: string): boolean {
+    const deleted = SessionStore.deleteSession(this.cwd, sessionId);
+    if (deleted && this.session.id === sessionId) {
+      const remaining = SessionStore.listSessions(this.cwd);
+      this.session = new SessionStore(this.cwd, remaining[0]?.id);
+      this.emit("todos_updated", { todos: this.session.getTodos() });
+    }
+    this.emitStateChanged();
+    return deleted;
+  }
+
   async reloadExtensions(): Promise<LoadedExtensionInfo[]> {
     const loaded = loadConfig({
       cwd: this.cwd,
@@ -322,9 +430,12 @@ export class AnvilRuntime extends EventEmitter {
     this.projectInstructions = loaded.projectInstructions;
     this.workspaceTrusted = loaded.trusted;
     this.untrustedSkipped = loaded.untrustedSkipped;
+    this.mcpServerSources = loaded.mcpServerSources;
+    this.mcp.setSources(this.mcpServerSources);
     this.router.updateConfig(this.config);
     this.permissions.updateConfigRules(this.config.permissions);
     this.extensions.updateConfig(this.config, this.workspaceTrusted);
+    this.agents.updateConfig(this.config);
 
     const extInfo = await this.extensions.reload();
     for (const provider of this.extensions.getProviders()) {
@@ -337,9 +448,11 @@ export class AnvilRuntime extends EventEmitter {
 
   private emitStateChanged(): void {
     this.emit("state_changed", {
+      mode: this.activeMode,
       model: this.getActiveModel(),
-      agent: this.getActiveAgent(),
+      agent: this.getActiveAgentRaw(),
       yolo: this.permissions.isYolo(),
+      effort: this.effortLevel,
       sessionId: this.session.id,
     });
   }
@@ -583,7 +696,10 @@ export class AnvilRuntime extends EventEmitter {
   /**
    * Executes a full multi-step agentic turn for a user prompt.
    */
-  async runTurn(rawPrompt: string): Promise<{
+  async runTurn(
+    rawPrompt: string,
+    extraParts: ContentPart[] = []
+  ): Promise<{
     assistantMessage?: Message;
     aborted: boolean;
   }> {
@@ -620,7 +736,7 @@ export class AnvilRuntime extends EventEmitter {
       const userMessage: Message = {
         id: generateId("usr"),
         role: "user",
-        content: [{ type: "text", text: hookStart.prompt }],
+        content: [{ type: "text", text: hookStart.prompt }, ...extraParts],
         timestamp: Date.now(),
       };
       this.session.addMessage(userMessage);
@@ -663,6 +779,9 @@ export class AnvilRuntime extends EventEmitter {
           deferMcpMode: this.config.deferMcpTools,
           deferThreshold: this.config.deferToolsThreshold,
         });
+        const resolvedThinkingBudget = this.effortExplicit
+          ? EFFORT_BUDGET_MAP[this.effortLevel]
+          : currentAgent.thinkingBudget ?? this.config.thinkingBudget;
         let callParams: ModelCallParams = {
           model: resolvedModel.modelId,
           provider: resolvedModel.providerId,
@@ -671,7 +790,11 @@ export class AnvilRuntime extends EventEmitter {
           tools: toolSchemas,
           temperature: currentAgent.temperature ?? this.config.temperature,
           maxTokens: currentAgent.maxTokens ?? this.config.maxTokens,
-          thinkingBudget: currentAgent.thinkingBudget ?? this.config.thinkingBudget,
+          thinkingBudget:
+            resolvedThinkingBudget && resolvedThinkingBudget > 0
+              ? resolvedThinkingBudget
+              : undefined,
+          effort: this.effortLevel,
           signal: abortController.signal,
         };
 

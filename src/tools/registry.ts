@@ -126,6 +126,19 @@ export class ToolRegistry {
         continue;
       }
 
+      // Per-agent MCP server scoping (undefined = all servers, [] = none, [...] = selected servers)
+      if (
+        tool.name.startsWith("mcp__") &&
+        Array.isArray(agent.allowedMcpServers)
+      ) {
+        const rest = tool.name.slice("mcp__".length);
+        const sep = rest.indexOf("__");
+        const serverName = sep > 0 ? rest.slice(0, sep) : rest;
+        if (!agent.allowedMcpServers.includes(serverName)) {
+          continue;
+        }
+      }
+
       if (agent.deniedTools?.some((pat) => minimatch(tool.name, pat))) {
         continue;
       }

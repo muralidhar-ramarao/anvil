@@ -11,6 +11,7 @@ import type { AnvilRuntime } from "../core/runtime.js";
 import { SessionStore } from "../session/store.js";
 import type {
   AgentProfile,
+  ExecutionMode,
   McpServerState,
   PermissionDecision,
   PermissionRequest,
@@ -55,19 +56,96 @@ function capText(text: string | undefined, max: number): string | undefined {
   return `${text.slice(0, max)}\n... [truncated ${text.length - max} chars in UI; full record saved in JSONL session]`;
 }
 
+function hydrateFeedFromSession(
+  runtime: AnvilRuntime,
+  bannerText: string
+): FeedItem[] {
+  const items: FeedItem[] = [
+    { id: `banner_${Date.now()}`, kind: "banner", text: bannerText },
+  ];
+  const toolTargets = new Map<string, string>();
+  const messages = runtime.session.getAllActiveMessages();
+
+  for (const msg of messages) {
+    if (msg.role === "user") {
+      const text = msg.content
+        .filter((p) => p.type === "text")
+        .map((p) => p.text)
+        .join("\n")
+        .trim();
+      if (text) {
+        items.push({
+          id: `hist_${msg.id}`,
+          kind: "user",
+          text,
+          agent: runtime.getActiveAgent().name,
+        });
+      }
+    } else if (msg.role === "assistant") {
+      const text = msg.content
+        .filter((p) => p.type === "text")
+        .map((p) => p.text)
+        .join("");
+      const thinking = msg.content
+        .filter((p) => p.type === "thinking")
+        .map((p) => p.thinking)
+        .join("");
+      for (const p of msg.content) {
+        if (p.type === "tool_use") {
+          const target = String(
+            p.input.path ?? p.input.command ?? p.input.pattern ?? p.input.url ?? ""
+          );
+          toolTargets.set(p.id, target);
+        }
+      }
+      if (text || thinking) {
+        items.push({
+          id: `hist_${msg.id}`,
+          kind: "assistant",
+          text,
+          thinking: thinking || undefined,
+          model: msg.model,
+        });
+      }
+    } else if (msg.role === "tool") {
+      for (const p of msg.content) {
+        if (p.type === "tool_result") {
+          items.push({
+            id: `hist_${msg.id}_${p.toolUseId}`,
+            kind: "tool",
+            tool: {
+              id: p.toolUseId,
+              name: p.toolName,
+              target: toolTargets.get(p.toolUseId) ?? "",
+              status: p.isError ? "error" : "done",
+              output: capText(p.content, MAX_STORED_TOOL_OUTPUT) ?? "",
+              diff: capText(p.diff, MAX_STORED_DIFF),
+            },
+          });
+        }
+      }
+    }
+  }
+
+  if (items.length > MAX_FEED_ITEMS) {
+    return [items[0], ...items.slice(-(MAX_FEED_ITEMS - 1))];
+  }
+  return items;
+}
+
 export const AnvilApp: React.FC<{
   runtime: AnvilRuntime;
   initialPrompt?: string;
-}> = ({ runtime, initialPrompt }) => {
+  initialOverlay?: ActiveOverlay;
+}> = ({ runtime, initialPrompt, initialOverlay }) => {
   const { exit } = useApp();
 
-  const [feed, setFeed] = useState<FeedItem[]>(() => [
-    {
-      id: "banner-0",
-      kind: "banner",
-      text: `Anvil v0.3.1 (${runtime.native.isAvailable() ? "Rust native core" : "JS fallback"}) • Session ${runtime.session.id}`,
-    },
-  ]);
+  const [feed, setFeed] = useState<FeedItem[]>(() =>
+    hydrateFeedFromSession(
+      runtime,
+      `Anvil v0.4.0 (${runtime.native.isAvailable() ? "Rust native core" : "JS fallback"}) • Session ${runtime.session.id}`
+    )
+  );
   const [input, setInput] = useState("");
   const [debouncedSlashInput, setDebouncedSlashInput] = useState("");
   const [history, setHistory] = useState<string[]>([]);
@@ -81,7 +159,8 @@ export const AnvilApp: React.FC<{
   const [tokensPerSec, setTokensPerSec] = useState<number>(0);
 
   const [activeModel, setActiveModel] = useState(runtime.getActiveModel());
-  const [activeAgent, setActiveAgent] = useState<AgentProfile>(runtime.getActiveAgent());
+  const [activeMode, setActiveMode] = useState<ExecutionMode>(runtime.getActiveMode());
+  const [activeAgent, setActiveAgent] = useState<AgentProfile>(runtime.getActiveAgentRaw());
   const [yolo, setYolo] = useState(runtime.permissions.isYolo());
   const [showThinking, setShowThinking] = useState(runtime.config.showThinking);
   const [expandTools, setExpandTools] = useState(false);
@@ -91,7 +170,7 @@ export const AnvilApp: React.FC<{
     runtime.mcp.getServerStates()
   );
   const [todos, setTodos] = useState<TodoItem[]>(runtime.session.getTodos());
-  const [overlay, setOverlay] = useState<ActiveOverlay>("none");
+  const [overlay, setOverlay] = useState<ActiveOverlay>(initialOverlay ?? "none");
   const [pendingPerm, setPendingPerm] = useState<{
     request: PermissionRequest;
     resolve: (d: PermissionDecision) => void;
@@ -277,10 +356,12 @@ export const AnvilApp: React.FC<{
     };
     const onStateChanged = (ev: {
       model: string;
+      mode?: ExecutionMode;
       agent: AgentProfile;
       yolo: boolean;
     }) => {
       setActiveModel(ev.model);
+      if (ev.mode) setActiveMode(ev.mode);
       setActiveAgent(ev.agent);
       setYolo(ev.yolo);
     };
@@ -359,6 +440,8 @@ export const AnvilApp: React.FC<{
             setOverlay("mcp");
           } else if (res.action === "open_sessions") {
             setOverlay("sessions");
+          } else if (res.action === "hydrate_session") {
+            setFeed(hydrateFeedFromSession(runtime, `Resumed session ${runtime.session.id}`));
           } else if (res.action === "toggle_thinking") {
             setShowThinking((s) => !s);
           } else if (res.action === "set_statusline" && res.statuslineMode) {
@@ -738,13 +821,7 @@ export const AnvilApp: React.FC<{
             onSelect={(sid) => {
               try {
                 runtime.switchSession(sid);
-                setFeed([
-                  {
-                    id: nextId(),
-                    kind: "banner",
-                    text: `Resumed session ${sid}`,
-                  },
-                ]);
+                setFeed(hydrateFeedFromSession(runtime, `Resumed session ${sid}`));
                 pushNotice(`Resumed session ${sid}`, "info");
               } catch (err) {
                 pushNotice(
@@ -763,8 +840,10 @@ export const AnvilApp: React.FC<{
           marginTop={1}
           borderStyle="round"
           borderColor={
-            activeAgent.name === "plan"
+            activeMode === "plan"
               ? "yellow"
+              : activeMode === "explore"
+              ? "cyan"
               : yolo
               ? "magenta"
               : "cyan"
@@ -778,14 +857,20 @@ export const AnvilApp: React.FC<{
                 bold
                 color="black"
                 backgroundColor={
-                  activeAgent.color === "yellow"
+                  activeMode === "plan"
                     ? "yellow"
-                    : activeAgent.color === "cyan"
+                    : activeMode === "explore"
                     ? "cyan"
-                    : activeAgent.color === "magenta"
-                    ? "magenta"
                     : "green"
                 }
+              >
+                {" "}
+                {activeMode.toUpperCase()}{" "}
+              </Text>
+              <Text
+                bold
+                color="black"
+                backgroundColor={activeAgent.name === "default" ? "magenta" : "cyan"}
               >
                 {" "}
                 {activeAgent.badge ?? activeAgent.name.toUpperCase()}{" "}
