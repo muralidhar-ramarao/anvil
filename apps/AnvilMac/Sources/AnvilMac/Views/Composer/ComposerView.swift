@@ -76,19 +76,6 @@ struct ComposerView: View {
         String(client.activeModel.split(separator: "/").first ?? "")
     }
 
-    private var activeModelUpgradeUrl: URL? {
-        if let raw = activeDiscoveredModel?.upgradeUrl, let url = URL(string: raw) {
-            return url
-        }
-        if let prov = client.providers.first(where: { $0.providerId == activeModelProviderId }),
-           !prov.isLocal,
-           let raw = prov.consoleUrl,
-           let url = URL(string: raw) {
-            return url
-        }
-        return nil
-    }
-
     private var modelHealthColor: Color {
         if activeDiscoveredModel?.tierLocked == true {
             return Color.orange
@@ -368,12 +355,11 @@ struct ComposerView: View {
                                     Button {
                                         client.selectModel(m.id)
                                     } label: {
-                                        if m.tierLocked {
-                                            Label(m.menuRowTitle(useFullId: true), systemImage: "lock.fill")
-                                        } else if m.id == client.activeModel {
-                                            Label(m.menuRowTitle(useFullId: true), systemImage: "checkmark")
-                                        } else {
-                                            Text(m.menuRowTitle(useFullId: true))
+                                        HStack {
+                                            Text(m.id)
+                                            if m.id == client.activeModel {
+                                                Image(systemName: "checkmark")
+                                            }
                                         }
                                     }
                                 }
@@ -384,12 +370,11 @@ struct ComposerView: View {
                                             Button {
                                                 client.selectModel(m.id)
                                             } label: {
-                                                if m.tierLocked {
-                                                    Label(m.menuRowTitle(), systemImage: "lock.fill")
-                                                } else if m.id == client.activeModel {
-                                                    Label(m.menuRowTitle(), systemImage: "checkmark")
-                                                } else {
-                                                    Text(m.menuRowTitle())
+                                                HStack {
+                                                    Text(m.name)
+                                                    if m.id == client.activeModel {
+                                                        Image(systemName: "checkmark")
+                                                    }
                                                 }
                                             }
                                         }
@@ -404,13 +389,6 @@ struct ComposerView: View {
                         } else if !client.modelHealthMessage.isEmpty {
                             Text(client.modelHealthMessage)
                                 .foregroundStyle(Color.secondary)
-                        }
-                        if let upgradeUrl = activeModelUpgradeUrl {
-                            Button {
-                                NSWorkspace.shared.open(upgradeUrl)
-                            } label: {
-                                Label("Get / Upgrade Paid API Key…", systemImage: "key.fill")
-                            }
                         }
                         Button {
                             client.checkModelHealth(warmUp: true)
@@ -466,27 +444,6 @@ struct ComposerView: View {
                                 ? "Using paid model \(client.activeModel) — billed to your \(activeModelProviderId.capitalized) API key"
                                 : (client.modelHealthMessage.isEmpty ? "Model: \(client.activeModel)" : "\(client.activeModel) — \(client.modelHealthMessage)"))
                     )
-
-                    if let upgradeUrl = activeModelUpgradeUrl {
-                        let isLocked = activeDiscoveredModel?.tierLocked == true
-                        Button {
-                            NSWorkspace.shared.open(upgradeUrl)
-                        } label: {
-                            Image(systemName: "key.fill")
-                                .font(.caption2)
-                                .foregroundStyle(isLocked ? Color.orange : Color.secondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 5)
-                                .background(isLocked ? Color.orange.opacity(0.14) : Color.secondary.opacity(0.08))
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                        }
-                        .buttonStyle(.plain)
-                        .help(
-                            isLocked
-                                ? "Paid API key required — click to enable billing or get a paid API key for \(activeModelProviderId.capitalized)"
-                                : "Get Paid API Key / Manage Billing for \(activeModelProviderId.capitalized)"
-                        )
-                    }
 
                     // Effort level dropdown
                     Menu {
