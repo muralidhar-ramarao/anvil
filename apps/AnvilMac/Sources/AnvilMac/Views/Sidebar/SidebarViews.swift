@@ -273,7 +273,7 @@ struct SessionsColumnView: View {
                                 }
 
                                 Button {
-                                    if !isActive {
+                                    if client.isConnected && !client.isBusy && !isActive {
                                         client.switchSession(session.id)
                                     }
                                 } label: {
@@ -288,8 +288,8 @@ struct SessionsColumnView: View {
                                             }
                                             Text(session.title)
                                                 .font(.callout)
-                                                .fontWeight(isActive ? .semibold : .regular)
-                                                .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.85))
+                                                .fontWeight((isActive || isWorking) ? .semibold : .regular)
+                                                .foregroundStyle((isActive || isWorking) ? Color(nsColor: .labelColor) : Color.secondary)
                                                 .lineLimit(2)
                                             Spacer(minLength: 2)
                                             if hasChildren {
@@ -343,7 +343,6 @@ struct SessionsColumnView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(!client.isConnected || client.isBusy)
                             }
                             .padding(.vertical, 6)
                             .padding(.horizontal, 8)
@@ -361,7 +360,7 @@ struct SessionsColumnView: View {
                                     ForEach(node.children) { sub in
                                         let subActive = sub.id == client.sessionId
                                         Button {
-                                            if !subActive {
+                                            if client.isConnected && !client.isBusy && !subActive {
                                                 client.switchSession(sub.id)
                                             }
                                         } label: {
@@ -397,8 +396,8 @@ struct SessionsColumnView: View {
 
                                                         Text(sub.title)
                                                             .font(.caption)
-                                                            .fontWeight(subActive ? .semibold : .regular)
-                                                            .foregroundStyle(subActive ? Color.primary : Color.primary.opacity(0.85))
+                                                            .fontWeight((subActive || sub.isRunning) ? .semibold : .regular)
+                                                            .foregroundStyle((subActive || sub.isRunning) ? Color(nsColor: .labelColor) : Color.secondary)
                                                             .lineLimit(1)
                                                             .truncationMode(.tail)
                                                         Spacer(minLength: 2)
@@ -428,7 +427,6 @@ struct SessionsColumnView: View {
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
-                                        .disabled(!client.isConnected || client.isBusy)
                                         .contextMenu {
                                             sessionContextMenu(for: sub)
                                         }
