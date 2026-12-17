@@ -192,7 +192,7 @@ export interface PermissionRequest {
 
 export interface PermissionDecision {
   allowed: boolean;
-  scope?: "once" | "session" | "pattern";
+  scope?: "once" | "session" | "always" | "pattern";
   pattern?: string;
   feedback?: string;
 }

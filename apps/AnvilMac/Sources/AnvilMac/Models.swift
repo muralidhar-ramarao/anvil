@@ -483,3 +483,10 @@ struct LatencySummary: Equatable {
     var avgTotalMs: Int = 0
     var p95TotalMs: Int = 0
 }
+
+struct TaskStepItem: Identifiable, Equatable {
+    let id: String
+    let content: String
+    let status: String // "pending" | "in_progress" | "completed" | "cancelled"
+    let priority: String?
+}

@@ -122,7 +122,7 @@ pkg_hint() {
   esac
 }
 
-echo -e "${C_BOLD}${C_CYAN}⚒ Anvil v0.4.0 — Prerequisite Check & Setup${C_RESET}"
+echo -e "${C_BOLD}${C_CYAN}⚒ Anvil v0.5.0 — Prerequisite Check & Setup${C_RESET}"
 echo -e "${C_DIM}  Platform: ${OS_NAME} (${ARCH_NAME}) • Directory: ${SCRIPT_DIR}${C_RESET}"
 echo ""
 echo -e "${C_BOLD}Checking prerequisites:${C_RESET}"
@@ -583,7 +583,7 @@ echo -e "${C_BOLD}Verification:${C_RESET}"
 node "$CLI_TARGET" --version
 node "$CLI_TARGET" native
 echo ""
-echo -e "${C_GREEN}${C_BOLD}✅ Anvil v0.4.0 is ready!${C_RESET}"
+echo -e "${C_GREEN}${C_BOLD}✅ Anvil v0.5.0 is ready!${C_RESET}"
 if [[ "$DEV_MODE" == "true" ]]; then
   echo -e "${C_DIM}   Installed in developer mode linked to: $SCRIPT_DIR${C_RESET}"
 else

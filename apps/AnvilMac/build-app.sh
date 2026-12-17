@@ -77,9 +77,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <key>CFBundleIdentifier</key>
   <string>dev.anvil.mac</string>
   <key>CFBundleVersion</key>
-  <string>0.4.0</string>
+  <string>0.5.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.4.0</string>
+  <string>0.5.0</string>
   <key>CFBundleExecutable</key>
   <string>AnvilMac</string>
   <key>CFBundleIconFile</key>

@@ -284,6 +284,22 @@ struct LatencySummaryDTO: Decodable {
     }
 }
 
+struct TodoItemDTO: Decodable {
+    let id: String
+    let content: String
+    let status: String?
+    let priority: String?
+
+    func toDomain() -> TaskStepItem {
+        TaskStepItem(
+            id: id,
+            content: content,
+            status: status ?? "pending",
+            priority: priority
+        )
+    }
+}
+
 enum WireDecoder {
     private static let decoder = JSONDecoder()
 

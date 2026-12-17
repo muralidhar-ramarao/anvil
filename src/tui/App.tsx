@@ -7,6 +7,7 @@ import {
   executeSlashCommand,
   type StatuslineMode,
 } from "../core/commands.js";
+import { APP_VERSION } from "../version.js";
 import type { AnvilRuntime } from "../core/runtime.js";
 import { SessionStore } from "../session/store.js";
 import type {
@@ -143,7 +144,7 @@ export const AnvilApp: React.FC<{
   const [feed, setFeed] = useState<FeedItem[]>(() =>
     hydrateFeedFromSession(
       runtime,
-      `Anvil v0.4.0 (${runtime.native.isAvailable() ? "Rust native core" : "JS fallback"}) • Session ${runtime.session.id}`
+      `Anvil v${APP_VERSION} (${runtime.native.isAvailable() ? "Rust native core" : "JS fallback"}) • Session ${runtime.session.id}`
     )
   );
   const [input, setInput] = useState("");
@@ -833,6 +834,53 @@ export const AnvilApp: React.FC<{
             }}
             onClose={() => setOverlay("none")}
           />
+        )}
+
+        {/* Live Task Plan Checklist (shown when agent plans multi-step work via todo_write) */}
+        {todos.length > 0 && (
+          <Box
+            flexDirection="column"
+            borderStyle="round"
+            borderColor={openTodos > 0 ? "cyan" : "green"}
+            paddingX={1}
+            marginTop={1}
+          >
+            <Box justifyContent="space-between">
+              <Text bold color={openTodos > 0 ? "cyan" : "green"}>
+                {openTodos > 0 ? "Task Plan" : "✓ Plan Complete"} (
+                {todos.filter((t) => t.status === "completed").length}/{todos.length})
+              </Text>
+              <Text dimColor>/todos</Text>
+            </Box>
+            {openTodos > 0 &&
+              todos.slice(0, 8).map((item) => {
+                const icon =
+                  item.status === "completed"
+                    ? "✓"
+                    : item.status === "in_progress"
+                    ? "◉"
+                    : item.status === "cancelled"
+                    ? "✕"
+                    : "○";
+                const color =
+                  item.status === "completed"
+                    ? "green"
+                    : item.status === "in_progress"
+                    ? "cyan"
+                    : "gray";
+                return (
+                  <Text
+                    key={item.id}
+                    color={color}
+                    bold={item.status === "in_progress"}
+                    dimColor={item.status === "completed" || item.status === "cancelled"}
+                  >
+                    {"  "}
+                    {icon} {item.content}
+                  </Text>
+                );
+              })}
+          </Box>
         )}
 
         {/* Top status bar above input */}

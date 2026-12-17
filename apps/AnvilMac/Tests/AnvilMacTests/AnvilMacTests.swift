@@ -109,6 +109,18 @@ final class AnvilMacTests: XCTestCase {
         XCTAssertEqual(sessions?.count, 1)
         XCTAssertEqual(sessions?.first?.id, "sess-123")
         XCTAssertEqual(sessions?.first?.shortModelLabel, "gemini-3.8-flash")
+
+        let rawTodos: [[String: Any]] = [
+            ["id": "1", "content": "Inspect auth flow", "status": "completed"],
+            ["id": "2", "content": "Implement token refresh", "status": "in_progress", "priority": "high"],
+            ["id": "3", "content": "Run unit tests", "status": "pending"],
+        ]
+        let steps = WireDecoder.decode([TodoItemDTO].self, from: rawTodos)?.map { $0.toDomain() }
+        XCTAssertEqual(steps?.count, 3)
+        XCTAssertEqual(steps?[0].status, "completed")
+        XCTAssertEqual(steps?[1].content, "Implement token refresh")
+        XCTAssertEqual(steps?[1].status, "in_progress")
+        XCTAssertEqual(steps?[2].status, "pending")
     }
 
     func testTurnLatencyFormatting() {

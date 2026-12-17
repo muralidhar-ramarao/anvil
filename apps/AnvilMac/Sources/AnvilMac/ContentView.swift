@@ -66,6 +66,15 @@ struct ContentView: View {
 
                 TranscriptScrollView(client: client, showThinking: showThinking)
 
+                if !client.taskSteps.isEmpty {
+                    Divider()
+                    TaskPlanCardView(
+                        steps: client.taskSteps,
+                        isBusy: client.isBusy,
+                        onDismiss: { client.taskSteps.removeAll() }
+                    )
+                }
+
                 Divider()
 
                 ComposerView(

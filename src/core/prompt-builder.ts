@@ -127,6 +127,16 @@ export function buildSystemPrompt(agent: AgentProfile, deps: SystemPromptDeps): 
   ].join("\n");
   sections.push(`## Environment\n${envInfo}`);
 
+  if (agent.name !== "explore") {
+    sections.push(`## Task Planning & Step Execution
+- **Simple questions or 1–2 step lookups**: Answer directly — do NOT create a task plan checklist.
+- **Multi-step tasks (3+ distinct steps)**: Always plan first using \`todo_write\` with 3–8 concise, ordered imperative steps (e.g. "Inspect auth flow", "Implement token refresh", "Run unit tests").
+  - Send the full ordered list on each \`todo_write\` call, marking the active step \`in_progress\` and remaining steps \`pending\`.
+  - Work through steps in order. As each step finishes, mark it \`completed\` and advance the next step to \`in_progress\` (pair \`todo_write\` in the same turn as your next tool call to avoid extra latency).
+  - If new findings change the plan, update the checklist in place rather than abandoning it.
+  - Mark every step \`completed\` (or \`cancelled\`) before delivering your final answer.`);
+  }
+
   const deferMcp = deps.tools.isMcpDeferred(
     deps.config.deferMcpTools,
     deps.config.deferToolsThreshold

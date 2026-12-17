@@ -90,6 +90,7 @@ final class AnvilClient: ObservableObject {
     private var pendingImmediateMessage: QueuedMessage? = nil
 
     @Published var entries: [ChatEntry] = []
+    @Published var taskSteps: [TaskStepItem] = []
     @Published var pendingAttachments: [ComposerAttachment] = []
     @Published var queuedMessages: [QueuedMessage] = []
     @Published var isConnected: Bool = false
@@ -1400,6 +1401,7 @@ final class AnvilClient: ObservableObject {
                 let hydrateNow = shouldHydrate || actionStr == "hydrate_session"
                 if actionStr == "clear" {
                     entries.removeAll()
+                    taskSteps.removeAll()
                     queuedMessages.removeAll()
                     pendingImmediateMessage = nil
                     streamState.reset()
@@ -1624,6 +1626,12 @@ final class AnvilClient: ObservableObject {
                 parseMcpServers(srvs)
             }
 
+        case "todos_updated":
+            if let rawTodos = data["todos"],
+               let decoded = WireDecoder.decode([TodoItemDTO].self, from: rawTodos) {
+                taskSteps = decoded.map { $0.toDomain() }
+            }
+
         case "log":
             let msg = (data["message"] as? String) ?? ""
             let lvl = (data["level"] as? String) ?? "info"
@@ -1757,6 +1765,11 @@ final class AnvilClient: ObservableObject {
         if let rawLatency = snap["latency"],
            let decoded = WireDecoder.decode(LatencySummaryDTO.self, from: rawLatency) {
             latencySummary = decoded.toDomain()
+        }
+
+        if let rawTodos = snap["todos"],
+           let decoded = WireDecoder.decode([TodoItemDTO].self, from: rawTodos) {
+            taskSteps = decoded.map { $0.toDomain() }
         }
 
         if let rawSessions = snap["sessions"],

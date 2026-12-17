@@ -7,6 +7,7 @@ import {
   isExecutionMode,
 } from "../agents/registry.js";
 import { loadConfig } from "../config/loader.js";
+import { updateSettingsFile } from "../config/settings-store.js";
 import { ExtensionHost, type LoadedExtensionInfo } from "../extensions/host.js";
 import { McpManager } from "../mcp/manager.js";
 import { getNativeBridge, type NativeBridge } from "../native/bridge.js";
@@ -213,6 +214,30 @@ export class AnvilRuntime extends EventEmitter {
       this.config.yolo,
       this.cwd
     );
+    this.permissions.setPersistAllowHandler((rule) => {
+      try {
+        updateSettingsFile("global", this.cwd, (cur) => {
+          const existing = cur.permissions ?? [];
+          const duplicate = existing.some(
+            (r) =>
+              r.tool === rule.tool &&
+              (r.pattern ?? "") === (rule.pattern ?? "") &&
+              r.action === rule.action
+          );
+          if (duplicate) return cur;
+          return {
+            ...cur,
+            permissions: [rule, ...existing],
+          };
+        });
+        this.config.permissions = [rule, ...this.config.permissions];
+      } catch (err) {
+        this.emit("log", {
+          message: `Could not persist permanent permission rule for ${rule.tool}: ${err instanceof Error ? err.message : String(err)}`,
+          level: "warn",
+        });
+      }
+    });
     this.latency = new LatencyTracker();
     this.session = new SessionStore(
       this.cwd,

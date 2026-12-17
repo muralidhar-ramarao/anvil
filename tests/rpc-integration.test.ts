@@ -64,7 +64,7 @@ describe("Headless NDJSON RPC Daemon (`anvil rpc` — macOS GUI backend)", () =>
     // 1. Wait for initial `ready` event
     const ready = await waitFor((m) => m.type === "event" && m.event === "ready");
     const readyData = ready.data as Record<string, unknown>;
-    expect(readyData.version).toBe("0.4.0");
+    expect(readyData.version).toBe("0.5.0");
     expect(readyData.cwd).toBe(cwd);
     expect(readyData.effort).toBe("medium");
     expect(readyData.mode).toBe("build");

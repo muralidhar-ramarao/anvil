@@ -20,18 +20,20 @@ export function createAgentTools(): ToolDefinition[] {
 
   const todoWriteTool: ToolDefinition = {
     name: "todo_write",
-    description: "Update the session task checklist to track multi-step work.",
+    description:
+      "Create or update the live ordered task plan checklist shown to the user. Use for multi-step tasks (3–8 steps): plan first with step 1 `in_progress`, advance step-by-step in order, and mark all steps `completed` before finishing. Skip for simple questions or 1–2 step lookups.",
     category: "agent",
     parameters: {
       type: "object",
       properties: {
         todos: {
           type: "array",
+          description: "Full ordered list of plan steps (replaces previous list)",
           items: {
             type: "object",
             properties: {
-              id: { type: "string" },
-              content: { type: "string" },
+              id: { type: "string", description: "Stable short step id (e.g. '1', '2', '3')" },
+              content: { type: "string", description: "Short imperative step title (2–8 words)" },
               status: {
                 type: "string",
                 enum: ["pending", "in_progress", "completed", "cancelled"],
@@ -44,12 +46,24 @@ export function createAgentTools(): ToolDefinition[] {
       },
       required: ["todos"],
     },
+    getTarget: (input) => {
+      const items = Array.isArray(input.todos) ? (input.todos as TodoItem[]) : [];
+      const done = items.filter((t) => t.status === "completed").length;
+      const active = items.find((t) => t.status === "in_progress");
+      if (active) return `${done}/${items.length} • ${active.content}`;
+      return `${done}/${items.length} steps`;
+    },
     async execute(input, ctx): Promise<ToolResult> {
       const todos = Array.isArray(input.todos) ? (input.todos as TodoItem[]) : [];
       ctx.setTodos(todos);
+      const completed = todos.filter((t) => t.status === "completed").length;
+      const active = todos.find((t) => t.status === "in_progress");
+      const summary = active
+        ? `Plan updated (${completed}/${todos.length} done • active: "${active.content}")`
+        : `Plan updated (${completed}/${todos.length} completed)`;
       return {
-        output: `Updated ${todos.length} todo item(s).`,
-        metadata: { count: todos.length },
+        output: summary,
+        metadata: { count: todos.length, completed },
       };
     },
   };

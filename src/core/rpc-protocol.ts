@@ -170,7 +170,7 @@ export const RPC_PARAM_SCHEMAS = {
     decision: z
       .object({
         allowed: z.boolean(),
-        scope: z.enum(["once", "session", "pattern"]).optional(),
+        scope: z.enum(["once", "session", "always", "pattern"]).optional(),
         pattern: z.string().optional(),
         feedback: z.string().optional(),
       })

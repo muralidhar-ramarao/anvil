@@ -32,10 +32,10 @@ export const PermissionOverlay: React.FC<{
     const ch = input.toLowerCase();
     if (ch === "y" || key.return) {
       onResolve({ allowed: true, scope: "once" });
-    } else if (ch === "a") {
+    } else if (ch === "s") {
       onResolve({ allowed: true, scope: "session" });
-    } else if (ch === "p") {
-      onResolve({ allowed: true, scope: "pattern", pattern: request.target });
+    } else if (ch === "a") {
+      onResolve({ allowed: true, scope: "always" });
     } else if (ch === "n" || key.escape) {
       onResolve({ allowed: false, feedback: "User denied permission" });
     } else if (ch === "d") {
@@ -78,8 +78,8 @@ export const PermissionOverlay: React.FC<{
       ) : (
         <Box marginTop={1} flexDirection="row" gap={2}>
           <Text color="green" bold>[y/Enter] Allow once</Text>
-          <Text color="cyan">[a] Always ({request.tool})</Text>
-          <Text color="blue">[p] Always pattern</Text>
+          <Text color="cyan">[s] Allow for session</Text>
+          <Text color="blue">[a] Allow always</Text>
           <Text color="red">[n] Deny</Text>
           <Text color="magenta">[d] Deny w/ note</Text>
         </Box>

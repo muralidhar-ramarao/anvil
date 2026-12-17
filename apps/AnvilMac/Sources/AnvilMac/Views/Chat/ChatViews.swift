@@ -777,6 +777,143 @@ struct LiveStreamView: View {
     }
 }
 
+// MARK: - Live Task Plan Checklist (Pinned Above Composer)
+
+struct TaskPlanCardView: View {
+    let steps: [TaskStepItem]
+    let isBusy: Bool
+    let onDismiss: () -> Void
+    @State private var isExpanded: Bool = true
+
+    private var completedCount: Int {
+        steps.filter { $0.status == "completed" }.count
+    }
+
+    private var activeStep: TaskStepItem? {
+        steps.first(where: { $0.status == "in_progress" })
+    }
+
+    private var allFinished: Bool {
+        !steps.isEmpty && steps.allSatisfy { $0.status == "completed" || $0.status == "cancelled" }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Color.secondary)
+                            .frame(width: 10)
+                        Image(systemName: allFinished ? "checkmark.circle.fill" : "checklist")
+                            .font(.caption)
+                            .foregroundStyle(allFinished ? Color.green : Color.accentColor)
+                        Text(allFinished ? "Plan Complete" : "Task Plan")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.primary)
+                        Text("\(completedCount)/\(steps.count)")
+                            .font(.caption2.monospaced())
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background((allFinished ? Color.green : Color.accentColor).opacity(0.14))
+                            .foregroundStyle(allFinished ? Color.green : Color.accentColor)
+                            .clipShape(Capsule())
+                        if !isExpanded, let active = activeStep {
+                            Text("• \(active.content)")
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if allFinished {
+                    Button {
+                        onDismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss completed plan")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color(nsColor: .controlBackgroundColor))
+
+            if isExpanded {
+                Divider().opacity(0.5)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(steps) { step in
+                            HStack(alignment: .center, spacing: 7) {
+                                switch step.status {
+                                case "completed":
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.green)
+                                case "in_progress":
+                                    if isBusy {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .scaleEffect(0.75)
+                                            .frame(width: 12, height: 12)
+                                    } else {
+                                        Image(systemName: "circle.inset.filled")
+                                            .font(.caption2)
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                case "cancelled":
+                                    Image(systemName: "xmark.circle")
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.secondary)
+                                default:
+                                    Image(systemName: "circle")
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.secondary.opacity(0.65))
+                                }
+
+                                Text(step.content)
+                                    .font(.caption)
+                                    .fontWeight(step.status == "in_progress" ? .semibold : .regular)
+                                    .foregroundStyle(
+                                        step.status == "completed" || step.status == "cancelled"
+                                            ? Color.secondary
+                                            : Color.primary
+                                    )
+                                    .strikethrough(step.status == "completed" || step.status == "cancelled")
+                                    .lineLimit(2)
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 2)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                .frame(maxHeight: 148)
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: steps.count) { oldCount, newCount in
+            if oldCount == 0 && newCount > 0 {
+                isExpanded = true
+            }
+        }
+    }
+}
+
 // MARK: - Bottom Statusline
 
 private struct TokenRateBadge: View {
@@ -938,25 +1075,26 @@ struct InlinePermissionCardView: View {
 
                 Spacer()
 
-                Button("Always (\(request.tool))") {
+                Button("Allow Always") {
+                    client.respondPermission(allowed: true, scope: "always")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Persistently allow \(request.tool) across sessions in global settings")
+
+                Button("Allow for Session") {
                     client.respondPermission(allowed: true, scope: "session")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-
-                if !request.target.isEmpty {
-                    Button("Always Target") {
-                        client.respondPermission(allowed: true, scope: "pattern", pattern: request.target)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
+                .help("Allow \(request.tool) for the remainder of this session")
 
                 Button("Allow Once") {
                     client.respondPermission(allowed: true, scope: "once")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .help("Allow only this single tool invocation")
             }
         }
         .padding(12)
