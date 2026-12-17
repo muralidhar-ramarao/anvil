@@ -1,22 +1,30 @@
-# ⚒ Anvil v0.4.0 — Hybrid TypeScript + Rust Local Agentic Harness (+ Native macOS App)
+# ⚒ Anvil v0.5.0 — Hybrid TypeScript + Rust Local Agentic Harness (+ Native macOS App)
 
-Anvil is a local-first, extensible agentic coding harness **inspired by OpenCode and Pi** and **generated using Antigravity**. It combines OpenCode's interactive workflow, Pi's zero-build TypeScript extensibility, a thin Rust native core (`native/anvil-core`) modeled after `omp` and `pi-prime`, and a 3-column native macOS SwiftUI desktop app with built-in Agents & MCP managers.
+Anvil is a local-first, extensible agentic coding harness **inspired by OpenCode and Pi** and **generated using Antigravity**. It combines a structured Plan-Then-Execute ReAct loop, Pi's zero-build TypeScript extensibility, a thin Rust native core (`native/anvil-core`) modeled after `omp` and `pi-prime`, and a native **macOS 14+ SwiftUI** desktop app (`Anvil.app`) with zero Electron.
 
-## Hybrid Architecture
+## What's Inside (`v0.5.0`)
 
+- **Core Plan-Then-Execute ReAct Harness**:
+  - Simple questions and 1–2 step lookups are answered directly without ceremony.
+  - Multi-step tasks (3+ steps) automatically plan first into an ordered 3–8 step checklist (`todo_write`), work through steps sequentially while updating progress live, and verify builds/tests before completing — rendered in a live **Task Plan** widget in both `Anvil.app` and the Ink TUI.
 - **Rust Native Core (`native/anvil-core`)** — Optional, zero-ABI standalone binary compiled via Cargo (with 100% transparent Node.js fallbacks if Rust isn't installed):
-  - **Native PTY & Process-Group Supervision (`portable-pty`)**: Real pseudo-terminal execution, clean ANSI/VT stripping, and strict process-group tree reaping on timeout or `Esc` abort (eliminating orphan processes and hung pipes).
+  - **Native PTY & Process-Group Supervision (`portable-pty`)**: Real pseudo-terminal execution, clean ANSI/VT stripping, and strict process-group tree reaping on timeout or `Esc` abort.
   - **In-Process Parallel Search (`ignore` + `regex`)**: `.gitignore`-respecting `grep` and `glob` with zero subprocess overhead.
   - **Strict UTF-8 FNV-1a Hashline Reader & BM25 Recall Engine**: Fast file hashing and sub-millisecond BM25 full-text ranking over compacted JSONL session trees.
-- **TypeScript Orchestration Layer (`src/`)**:
-  - **Hash-Anchored Edits (`hash_edit`)**: `read` emits `line:hash | code` (`42:a3f | ...`); `hash_edit` applies atomic multi-hunk replacements/insertions anchored by `line:hash`, preserving CRLF/LF and eliminating whitespace/`old_string not found` retry loops.
-  - **Prompt-Cache Stability & Deferred MCP `tool_search`**: Byte-stable system prompt + deterministically sorted tool schemas keep provider prompt-cache hit rates high, while large MCP tool catalogs (>12 tools by default) lazy-load on demand via `tool_search`.
-  - **Post-Compaction `session_recall`**: Stays hidden until `/compact` runs, then auto-activates BM25 search over pre-compaction JSONL nodes so the agent never loses exact errors or file paths.
-  - **Per-Role Model Routing (`default` / `plan` / `smol` / `slow`) & Effort Levels (`off` / `low` / `medium` / `high`)**: Route `explore` subagents & compaction to `roles.smol`, `PLAN` mode to `roles.plan`, and tune reasoning budgets across Anthropic, Gemini, and OpenAI-compatible reasoning models.
-  - **Universal Model Router**: Native streaming for **Anthropic** (extended thinking + prompt caching), **OpenAI-compatible** (OpenAI, OpenRouter, Ollama/MLX, LM Studio, vLLM, `mlx_lm.server`, DeepSeek, Groq, xAI, Together, custom gateways/headers), and **Google Gemini** — plus automatic **fallback chains** and live local model discovery (`Ctrl+M`).
-  - **Full MCP Client (`@modelcontextprotocol/sdk`)**: `stdio`, **Streamable HTTP**, and **SSE** (auto HTTP → SSE fallback), dynamic tools, per-tool enable/disable (`disabledTools`), `@mcp:<server>:<uri>` resources, `/mcp:<server>:<prompt>` prompts, `.mcp.json` compatibility, dry-run connection testing, and live `/mcp reload`.
-  - **Shared `settings.json` (CLI + macOS GUI)**: `~/.config/anvil/settings.json` (global) and `.anvil/settings.json` (per-project) keep MCP server/tool toggles, agent toggles, and project permissions in sync between the CLI and `Anvil.app`.
-  - **Pi-Style Hot-Reloadable TypeScript Extensions**: Drop `.ts`/`.js` scripts in `.anvil/extensions/` or `~/.config/anvil/extensions/` (`jiti`, zero build step, `/reload`).
+- **Universal Live Model Router & Latency Telemetry (`src/providers/`, `src/core/latency.ts`)**:
+  - Native streaming for **Anthropic** (extended thinking + prompt caching), **Google Gemini** (Gemini 3/3.5/3.8/4 `thinkingLevel` & `thoughtSignature` round-tripping), and **OpenAI-compatible** providers (OpenAI, OpenRouter, xAI/Grok, GitHub Models, DeepSeek, Groq, Together, Ollama/MLX, LM Studio, vLLM, `mlx_lm.server`, custom endpoints).
+  - **Live-Only Model Catalog & Zero-Token Health Checks**: Polls connected cloud providers and reachable local servers on demand (no stale static models), with zero-token readiness checks and Ollama weight warm-up.
+  - **Per-Role Routing & Effort Levels**: Route `default` / `plan` / `smol` / `slow`, fallback chains, sticky per-session models (with optional cross-model resume), and `off` / `low` / `medium` / `high` reasoning effort.
+  - **End-to-End API Latency Evaluation (`/latency`)**: Tracks Preflight, HTTP/TLS Headers, TTFT, First Visible Text (thinking wait), Stream Duration, Tool Time, Total Wall-Clock, and rolling `p50`/`p95` metrics with automatic bottleneck diagnostics, IPv4-first DNS, and mtime-cached auth & session indexes.
+- **Tools, Web Search, Embedded Browser & Portable Skills (`src/tools/`, `src/skills/`)**:
+  - Hash-anchored `hash_edit` (`line:hash | code`), `read`, `edit`, `write`, `bash`, `glob`, `grep`, `ls`, `subagent`, `todo_read`/`todo_write`, post-compaction BM25 `session_recall`, and deferred MCP `tool_search`.
+  - **Built-in `web_search` & HTML→Markdown `webfetch`**: Zero-key DuckDuckGo default (plus optional Brave, Tavily, Exa, or SearXNG) and SSRF-hardened readable Markdown extraction.
+  - **Live Embedded Browser (`browser` tool)**: Controls the native `WKWebView` drawer inside `Anvil.app` (open URLs including `localhost`, interactive DOM snapshots with element refs `e1..eN`, click, type, scroll, screenshot, and live manual login takeover).
+  - **Portable Cross-Model Skills (`SKILL.md`)**: Author, import/export, and toggle reusable Markdown skills in `~/.config/anvil/skills/` or `.anvil/skills/` — invoke across any model via `@skill:<slug>` or `load_skill`.
+- **Full MCP Client & Shared Settings (`src/mcp/`, `src/config/settings-store.ts`)**:
+  - `stdio`, **Streamable HTTP**, and **SSE** (with automatic HTTP → SSE fallback), pasted Claude/Cursor JSON import, dry-run connection & tool testing, per-tool `disabledTools`, `@mcp:<server>:<uri>` resources, `/mcp:<server>:<prompt>` prompts, and live `/mcp reload`.
+  - Shared `~/.config/anvil/settings.json` (global) and `.anvil/settings.json` (project, Workspace-Trust gated) sync MCP toggles, agent toggles, skills, plugins, and permanent permissions across CLI and `Anvil.app`.
+- **Pi-Style Hot-Reloadable Plugins/Extensions (`src/extensions/`)**: Drop `.ts`/`.js` plugins in `~/.config/anvil/extensions/` or `.anvil/extensions/` (`jiti`, zero build step, `/reload`).
 
 ---
 
@@ -30,14 +38,14 @@ Anvil is a local-first, extensible agentic coding harness **inspired by OpenCode
 ### 1. Install from Git (Recommended)
 
 ```bash
-git clone https://github.com/<your-username>/anvil.git
+git clone https://github.com/muralidhar-ramarao/anvil.git
 cd anvil
 
 # Inspect prerequisites first (optional dry-run)
 ./setup.sh --check
 
 # Build & install self-contained runtime (~/.local/share/anvil/runtime + ~/.local/bin/anvil)
-# (On macOS 14+, also prompts [Y/n] to install /Applications/Anvil.app and auto-updates it on future runs)
+# On macOS 14+, also prompts [Y/n] to install /Applications/Anvil.app (with Quit & Relaunch if running)
 ./setup.sh
 
 # Non-interactive install (auto-accepts defaults, including Anvil.app on macOS 14+):
@@ -55,7 +63,7 @@ anvil
 
 ### 2. Updating In Place & Uninstalling
 
-Download a new zip or pull the latest changes and re-run `./setup.sh` — the runtime (`~/.local/share/anvil/runtime`) and `/Applications/Anvil.app` are updated atomically while your config (`~/.config/anvil/`), trusted workspaces, and sessions (`~/.local/share/anvil/sessions/`) are preserved:
+Pull the latest changes and re-run `./setup.sh` — the runtime and `/Applications/Anvil.app` update atomically (prompting to quit & relaunch if `Anvil.app` is open, plus showing an in-app relaunch banner) while preserving `~/.config/anvil/` and `~/.local/share/anvil/sessions/`:
 
 ```bash
 cd anvil
@@ -63,7 +71,7 @@ git pull
 ./setup.sh
 ```
 
-To uninstall Anvil cleanly (while keeping your configs and session history):
+To uninstall Anvil cleanly (while keeping your configs, encrypted credentials, and session history):
 
 ```bash
 ./setup.sh --uninstall
@@ -82,50 +90,47 @@ To uninstall Anvil cleanly (while keeping your configs and session history):
 | `./setup.sh --dev` | Developer mode: `npm link` directly to this working checkout instead of copying to `~/.local/share/anvil/runtime` |
 | `./setup.sh --uninstall` | Remove installed runtime, CLI shim, and `/Applications/Anvil.app` (preserves configs & sessions) |
 
-<details>
-<summary>Alternative: Install from a Release Zip Archive</summary>
-
-```bash
-unzip -o anvil-code-v0.4.0.zip
-cd anvil
-./setup.sh
-# Optional: safe to remove the extracted folder once setup finishes
-```
-
-</details>
-
 > **Note:** If Rust/Cargo isn't installed, Anvil runs out of the box using automatic pure-TS fallbacks (`js` indicator in the statusline), and switches automatically to `rust` as soon as you install Rust and re-run `./setup.sh`.
 
 ---
 
-## Set Your Provider Credentials
+## Provider Authentication & Encrypted Keychain Vault
+
+All built-in providers appear out of the box (logged out by default):
+
+- **Recommended (macOS App)**: Open **Settings (`⌘,`) → Providers**, select a provider (Google Gemini, OpenRouter, GitHub Models, Anthropic, OpenAI, xAI/Grok, DeepSeek, Groq, Together, Ollama/LM Studio/vLLM), and sign in via Safari OAuth or paste an API key.
+  - Credentials are encrypted with **AES-256-GCM** in `~/.config/anvil/auth.enc.json`, unlocked by a single 256-bit master key stored in **macOS Keychain** (`dev.anvil.auth.master-key`).
+- **Environment Variables (CLI / CI / Headless)**:
 
 ```bash
 # Cloud providers (set whichever you use)
-export ANTHROPIC_API_KEY="sk-ant-..."
-export OPENAI_API_KEY="sk-..."
-export GEMINI_API_KEY="AIza..."
-export OPENROUTER_API_KEY="sk-or-..."
-export DEEPSEEK_API_KEY="sk-..."
-export GROQ_API_KEY="gsk_..."
+export ANTHROPIC_API_KEY="your-anthropic-key"
+export OPENAI_API_KEY="your-openai-key"
+export GEMINI_API_KEY="your-gemini-key"
+export OPENROUTER_API_KEY="your-openrouter-key"
+export XAI_API_KEY="your-xai-key"
+export DEEPSEEK_API_KEY="your-deepseek-key"
+export GROQ_API_KEY="your-groq-key"
 
 # Local models (Ollama — including Apple Silicon MLX models, LM Studio, vLLM)
-anvil -m ollama/qwen2.5-coder:14b
+anvil -m ollama/qwen3-coder:latest
 anvil -m lmstudio/local-model
 ```
 
-> **Apple Silicon / MLX:** Any MLX-quantized model running in Ollama works directly via `ollama/<model>`. You can also point a custom OpenAI-compatible provider in `~/.config/anvil/anvil.jsonc` at `mlx_lm.server` (`http://127.0.0.1:8080/v1`) or LM Studio's MLX backend.
+> **Apple Silicon / MLX:** Any MLX-quantized model running in Ollama works directly via `ollama/<model>`. You can also point a custom OpenAI-compatible provider in Settings or `~/.config/anvil/anvil.jsonc` at `mlx_lm.server` (`http://127.0.0.1:8080/v1`) or LM Studio's MLX backend.
 
 ---
 
 ## Security & Workspace Trust
 
-Anvil enforces defense-in-depth protections by default when opening untrusted repositories:
+Anvil enforces defense-in-depth protections by default:
 
-- **Workspace Trust**: Repo-local `.anvil/extensions/`, project `.mcp.json` / MCP `stdio` commands, and custom provider `baseUrl` overrides from project configs are **blocked** until you explicitly trust the directory via `/trust`, `anvil trust`, or `--trust` (stored in `~/.config/anvil/trusted-workspaces.json` with `0600` permissions).
-- **Shell Metacharacter Guard**: Allowlisted `bash` rules (e.g. `git status*`) automatically fall back to interactive approval if a command contains shell chaining or redirection operators (`;`, `&&`, `||`, `|`, `` ` ``, `$(`, `>`, `<`, newlines).
-- **Workspace Path Confinement & Sensitive Path Protection**: File operations outside the workspace require approval; high-risk host paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/anvil/extensions`, `/etc/shadow`, etc.) are denied even under `--yolo`.
-- **SSRF-Hardened `webfetch` & Secret Scrubbing**: `webfetch` blocks private/loopback/link-local/metadata IP ranges (including DNS rebinding and redirects) with a 2 MB response cap; child shells and `stdio` MCP servers automatically strip provider API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, etc.) from their environment.
+- **Encrypted Credential Vault**: Provider OAuth tokens and API keys are encrypted at rest with AES-256-GCM + macOS Keychain master key (`0600` perms, automatic migration from legacy plaintext files).
+- **Workspace Trust**: Repo-local `.anvil/extensions/`, project `.mcp.json` / MCP `stdio` commands, `.anvil/settings.json` overrides, `yolo`, and custom provider `baseUrl` overrides from untrusted repos are **blocked** until you explicitly trust the directory via `/trust`, `anvil trust`, or `--trust`.
+- **Granular Approval Scopes**: Interactive prompts offer **Allow Once**, **Allow for Session**, **Allow Always** (persisted to `~/.config/anvil/settings.json`), and **Deny / Deny with Note** — while hard security denies and `PLAN`/`EXPLORE` read-only guards always take precedence.
+- **Shell Metacharacter Guard**: Allowlisted `bash` prefix rules (e.g. `git status*`) automatically fall back to interactive approval if a command contains shell chaining or redirection operators (`;`, `&&`, `||`, `|`, `` ` ``, `$(`, `>`, `<`, newlines).
+- **Workspace Path Confinement & Sensitive Path Protection**: File operations outside the workspace require approval; sensitive host paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/anvil/extensions`, `/etc/shadow`, etc.) are denied even under `--yolo`.
+- **SSRF-Hardened `webfetch` & Secret Scrubbing**: `webfetch` blocks private/loopback/link-local/metadata IP ranges (including DNS rebinding and redirects) with a 2 MB response cap; child shells and `stdio` MCP servers automatically strip provider API keys from their environment.
 
 ---
 
@@ -136,8 +141,9 @@ Layered merge order (lowest → highest):
 2. `~/.config/anvil/anvil.json` (or `.jsonc`)
 3. `./.anvil/config.json` & `./anvil.json` (or `.jsonc`)
 4. `./.mcp.json` & `~/.config/anvil/mcp.json` (Claude/OpenCode compatible)
-5. Environment variables (`ANVIL_MODEL`, `ANVIL_AGENT`, `ANVIL_YOLO`, `OLLAMA_HOST`, etc.)
-6. CLI flags (`-m`, `-a`, `--yolo`, `--trust`, `--config`, `--mcp-config`)
+5. `~/.config/anvil/settings.json` & `./.anvil/settings.json` (shared CLI + macOS GUI settings)
+6. Environment variables (`ANVIL_MODEL`, `ANVIL_AGENT`, `ANVIL_YOLO`, `OLLAMA_HOST`, etc.)
+7. CLI flags (`-m`, `-a`, `--yolo`, `--trust`, `--config`, `--mcp-config`)
 
 Project instructions from `ANVIL.md`, `AGENTS.md`, `CLAUDE.md`, and `.anvil/rules/*.md` are loaded automatically. See [`examples/anvil.jsonc`](examples/anvil.jsonc).
 
@@ -145,10 +151,10 @@ Project instructions from `ANVIL.md`, `AGENTS.md`, `CLAUDE.md`, and `.anvil/rule
 
 ## Interactive Keybindings & Slash Commands
 
-| Keybinding | Action |
+| Keybinding (CLI TUI) | Action |
 |---|---|
 | `Tab` | Toggle execution mode (`BUILD` ↔ `PLAN`) |
-| `Ctrl+M` | Open searchable Model Picker (catalog + live Ollama/OpenAI discovery) |
+| `Ctrl+M` | Open searchable Model Picker (live cloud + local discovery) |
 | `Ctrl+T` | Toggle Thinking / Reasoning block visibility |
 | `Ctrl+O` | Toggle compact vs. expanded Tool outputs & diffs |
 | `Ctrl+L` | Clear screen display |
@@ -157,18 +163,17 @@ Project instructions from `ANVIL.md`, `AGENTS.md`, `CLAUDE.md`, and `.anvil/rule
 | `Ctrl+C` | Abort running turn, or double-press to exit |
 
 ### Key Slash Commands
+- `/latency` — Evaluate API latency breakdown (Preflight, HTTP/TLS, TTFT, Thinking wait, Stream, Tool time, Total + `p50`/`p95` + automatic bottleneck diagnosis)
 - `/context` — Visual context-window breakdown (system prompt, tool schemas, messages, headroom)
-- `/statusline [full|compact|minimal|off]` — Inspect or customize bottom statusline (`cwd`, git branch, tokens, context bar, cost, `tok/s`, MCP, Rust/JS)
-- `/status` — Full session, model, native core, MCP, extension, and token summary
+- `/statusline [full|compact|minimal|off]` — Customize bottom statusline
+- `/status` — Full session, model, effort, latency, native core, MCP, extension, and token summary
 - `/trust` / `/untrust` — Manage Workspace Trust for project extensions, MCP servers, and config overrides
-- `/compact [focus]` — Compact context (auto-activates `session_recall` BM25 search)
-- `/clear [all]` — Clear screen display (`/clear all` or `/reset` starts a fresh session)
+- `/compact [focus]` — Compact conversation context (auto-activates `session_recall` BM25 search)
+- `/clear [screen]` — Clear current session messages & context in place (`/clear screen` clears display only)
 - `/model [spec|alias|role]` / `/models` / `/role [default|plan|smol|slow] [model]`
-- `/native` — Inspect Rust `anvil-core` status (PTY, search, BM25)
-- `/mode [build|plan|explore]` — Switch execution mode (controls read-write vs. read-only safety guards)
-- `/agent [default|<custom>]` / `/tools` — Switch active agent (`default` ReAct Loop Engineer or custom `.md` agents) or inspect active/deferred tools
+- `/mode [build|plan|explore]` / `/agent [default|<custom>]` / `/skills` / `/tools` / `/native`
 - `/mcp [status|reload|resources|prompts|connect <name>|disconnect <name>]` & `/mcp:<server>:<prompt> [k=v]`
-- `/ext` / `/reload` — List or hot-reload config, extensions, hooks, and agents
+- `/ext` / `/reload` — List or hot-reload config, extensions, hooks, skills, and agents
 - `/diff` / `/copy` / `/export [file.md]` — Inspect git diff, copy last reply, or export Markdown transcript
 - `/fork [label]` / `/tree` / `/checkout <nodeId>` / `/undo` / `/redo` — Branch tree & file checkpoints
 - `/sessions` / `/resume [id]` / `/new` / `/yolo [on|off]` / `/permissions` / `/todos` / `/cost` / `/help`
@@ -178,7 +183,7 @@ Project instructions from `ANVIL.md`, `AGENTS.md`, `CLAUDE.md`, and `.anvil/rule
 ```bash
 anvil -p "Explain the architecture of this repo"
 anvil --json --yolo "Run the test suite and fix any failures"
-anvil rpc --cwd .          # Headless NDJSON RPC Protocol v1 daemon (Zod-validated, powers macOS app & IDE frontends)
+anvil rpc --cwd .          # Headless NDJSON RPC Protocol v1 daemon (Zod-validated, powers Anvil.app)
 anvil trust                # Trust current workspace (or `anvil untrust`)
 anvil models
 anvil mcp
@@ -195,11 +200,22 @@ Anvil includes a native **macOS 14+ SwiftUI** desktop app (zero Electron, custom
 # Recommended from repo root (builds CLI + Rust core + installs /Applications/Anvil.app):
 ./setup.sh --mac-app
 open /Applications/Anvil.app
+
+# Or test directly in Xcode without installing:
+open apps/AnvilMac/Package.swift
 ```
 
-`build-app.sh` automatically embeds the resolved Node.js and Anvil CLI paths into `Anvil.app`'s `Info.plist`, so launching from Finder or Spotlight works even when Node is managed by `nvm`, `fnm`, `mise`, `asdf`, `volta`, or Homebrew.
+See [`apps/AnvilMac/README.md`](apps/AnvilMac/README.md) for full macOS app features, shortcuts, and testing instructions.
 
-See [`apps/AnvilMac/README.md`](apps/AnvilMac/README.md) and [`CHANGELOG.md`](CHANGELOG.md).
+---
+
+## Development & Testing
+
+```bash
+npm run build                          # Strict TypeScript build (noUnusedLocals + noUnusedParameters)
+npm test                               # Vitest test suite (security, RPC v1, latency, task plan, skills, MCP, browser)
+swift test --package-path apps/AnvilMac  # Swift XCTest suite (WireDTOs, SlashCommandMatcher, transcript folding)
+```
 
 ---
 
