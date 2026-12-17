@@ -23,12 +23,18 @@ describe("Core Plan-Then-Execute Harness Discipline", () => {
     expect(defaultPrompt).toContain("## Task Planning & Step Execution");
     expect(defaultPrompt).toContain("todo_write");
     expect(defaultPrompt).toContain("Simple questions or 1–2 step lookups");
+    expect(defaultPrompt).toContain("## Research & Response Verification");
+    expect(defaultPrompt).toContain("Verify against primary sources");
+    expect(defaultPrompt).toContain("Final Answer Alignment Check");
 
     const explorePrompt = buildSystemPrompt(
       { ...DEFAULT_REACT_AGENT, name: "explore" },
       fakeDeps
     );
     expect(explorePrompt).not.toContain("## Task Planning & Step Execution");
+    // Research & Response Verification must apply to explore and custom agents too
+    expect(explorePrompt).toContain("## Research & Response Verification");
+    expect(explorePrompt).toContain("Final Answer Alignment Check");
   });
 
   it("todo_write updates ordered steps and formats concise progress targets", async () => {
