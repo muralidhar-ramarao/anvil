@@ -1,6 +1,44 @@
 import Foundation
 import AppKit
 
+private struct SendableJsonPacket: @unchecked Sendable {
+    let dict: [String: Any]
+}
+
+/// Frames NDJSON lines and parses JSON off the main thread so large session payloads
+/// never block SwiftUI rendering or perform O(N^2) buffer scans on `@MainActor`.
+private final class StdioJsonFramer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffer = Data()
+
+    func appendAndDecode(_ chunk: Data) -> [SendableJsonPacket] {
+        lock.lock()
+        defer { lock.unlock() }
+        buffer.append(chunk)
+        var packets: [SendableJsonPacket] = []
+        var searchStart = buffer.startIndex
+        while let newlineIdx = buffer[searchStart...].firstIndex(of: 0x0A) {
+            if newlineIdx > searchStart {
+                let lineData = buffer[searchStart..<newlineIdx]
+                if let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] {
+                    packets.append(SendableJsonPacket(dict: obj))
+                }
+            }
+            searchStart = buffer.index(after: newlineIdx)
+        }
+        if searchStart > buffer.startIndex {
+            buffer.removeSubrange(buffer.startIndex..<searchStart)
+        }
+        return packets
+    }
+
+    func reset() {
+        lock.lock()
+        buffer.removeAll(keepingCapacity: false)
+        lock.unlock()
+    }
+}
+
 @MainActor
 final class AnvilClient: ObservableObject {
     static let supportedProtocolVersion = 1
@@ -104,11 +142,14 @@ final class AnvilClient: ObservableObject {
     private var stdoutPipe: Pipe?
     private var stderrPipe: Pipe?
     private var stderrBuffer: String = ""
-    private var lineBuffer = Data()
+    private var stdoutFramer = StdioJsonFramer()
     private var reqCounter = 0
     private var connectionGeneration = 0
     private var pendingMethods: [String: String] = [:]
     private var responseCallbacks: [String: ([String: Any]) -> Void] = [:]
+    private var sessionEntriesCache: [String: [ChatEntry]] = [:]
+    private var sessionEntriesCacheOrder: [String] = []
+    private static let maxCachedSessionTranscripts = 16
 
     init(workspacePath: String = FileManager.default.homeDirectoryForCurrentUser.path) {
         let normalized = Self.normalizePath(workspacePath)
@@ -291,15 +332,22 @@ final class AnvilClient: ObservableObject {
         self.stdoutPipe = outPipe
         self.stderrPipe = errPipe
 
+        let framer = StdioJsonFramer()
+        self.stdoutFramer = framer
+
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             if data.isEmpty {
                 handle.readabilityHandler = nil
                 return
             }
+            let packets = framer.appendAndDecode(data)
+            guard !packets.isEmpty else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.connectionGeneration == generation, self.process === proc else { return }
-                self.consumeStdout(data)
+                for packet in packets {
+                    self.handlePacket(packet.dict)
+                }
             }
         }
 
@@ -371,9 +419,11 @@ final class AnvilClient: ObservableObject {
         stdinPipe = nil
         stdoutPipe = nil
         stderrPipe = nil
-        lineBuffer.removeAll()
+        stdoutFramer.reset()
         pendingMethods.removeAll()
         responseCallbacks.removeAll()
+        sessionEntriesCache.removeAll()
+        sessionEntriesCacheOrder.removeAll()
         stderrBuffer = ""
         isConnected = false
         isBusy = false
@@ -725,9 +775,23 @@ final class AnvilClient: ObservableObject {
         sendRpc(method: "set_yolo", params: ["enabled": enabled])
     }
 
+    private func cacheEntries(_ items: [ChatEntry], for sid: String) {
+        guard !sid.isEmpty else { return }
+        sessionEntriesCache[sid] = items
+        sessionEntriesCacheOrder.removeAll { $0 == sid }
+        sessionEntriesCacheOrder.append(sid)
+        while sessionEntriesCacheOrder.count > Self.maxCachedSessionTranscripts {
+            let evicted = sessionEntriesCacheOrder.removeFirst()
+            sessionEntriesCache.removeValue(forKey: evicted)
+        }
+    }
+
     func switchSession(_ sessionId: String?, overrideModel: String? = nil) {
         guard isConnected else { return }
-        entries.removeAll()
+        // Preserve current transcript in cache so switching back is instantaneous (0ms)
+        if !self.sessionId.isEmpty {
+            cacheEntries(entries, for: self.sessionId)
+        }
         pendingAttachments.removeAll()
         queuedMessages.removeAll()
         pendingImmediateMessage = nil
@@ -735,6 +799,17 @@ final class AnvilClient: ObservableObject {
         var params: [String: Any] = [:]
         if let sid = sessionId {
             params["sessionId"] = sid
+            // Optimistically display cached transcript immediately while RPC confirms latest state
+            if self.sessionId != sid {
+                self.sessionId = sid
+            }
+            if let cached = sessionEntriesCache[sid] {
+                entries = cached
+            } else {
+                entries.removeAll()
+            }
+        } else {
+            entries.removeAll()
         }
         if let overrideModel, !overrideModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             params["overrideModel"] = overrideModel
@@ -1106,6 +1181,8 @@ final class AnvilClient: ObservableObject {
 
     func deleteSession(_ sessionId: String) {
         guard isConnected else { return }
+        sessionEntriesCache.removeValue(forKey: sessionId)
+        sessionEntriesCacheOrder.removeAll { $0 == sessionId }
         sendRpc(method: "delete_session", params: ["sessionId": sessionId])
     }
 
@@ -1354,19 +1431,6 @@ final class AnvilClient: ObservableObject {
         }
     }
 
-    private func consumeStdout(_ data: Data) {
-        lineBuffer.append(data)
-        while let newlineRange = lineBuffer.firstRange(of: Data([0x0A])) {
-            let lineData = lineBuffer.subdata(in: 0..<newlineRange.lowerBound)
-            lineBuffer.removeSubrange(0..<newlineRange.upperBound)
-            guard !lineData.isEmpty,
-                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
-                continue
-            }
-            handlePacket(obj)
-        }
-    }
-
     private func handlePacket(_ obj: [String: Any]) {
         let packetType = obj["type"] as? String ?? ""
 
@@ -1401,6 +1465,9 @@ final class AnvilClient: ObservableObject {
                 let hydrateNow = shouldHydrate || actionStr == "hydrate_session"
                 if actionStr == "clear" {
                     entries.removeAll()
+                    if !sessionId.isEmpty {
+                        sessionEntriesCache.removeValue(forKey: sessionId)
+                    }
                     taskSteps.removeAll()
                     queuedMessages.removeAll()
                     pendingImmediateMessage = nil
@@ -1664,26 +1731,32 @@ final class AnvilClient: ObservableObject {
             workspacePath = normalized
             ensureProjectTracked(normalized)
         }
-        if let trusted = snap["workspaceTrusted"] as? Bool { workspaceTrusted = trusted }
-        gitBranch = snap["gitBranch"] as? String
-        if let sid = snap["sessionId"] as? String { sessionId = sid }
-        if let mode = snap["mode"] as? String { activeMode = mode }
+        if let trusted = snap["workspaceTrusted"] as? Bool, workspaceTrusted != trusted {
+            workspaceTrusted = trusted
+        }
+        if snap.keys.contains("gitBranch") {
+            let nextBranch = snap["gitBranch"] as? String
+            if gitBranch != nextBranch { gitBranch = nextBranch }
+        }
+        if let sid = snap["sessionId"] as? String, sessionId != sid { sessionId = sid }
+        if let mode = snap["mode"] as? String, activeMode != mode { activeMode = mode }
         if let rawModes = snap["modes"],
            let decoded = WireDecoder.decode([ModeDTO].self, from: rawModes),
            !decoded.isEmpty {
-            modes = decoded.map { $0.toDomain() }
+            let nextModes = decoded.map { $0.toDomain() }
+            if modes != nextModes { modes = nextModes }
         }
-        if let model = snap["model"] as? String { activeModel = model }
-        if let defModel = snap["defaultModel"] as? String { defaultModel = defModel }
-        if let rolesObj = snap["roles"] as? [String: String] { modelRoles = rolesObj }
-        if let fb = snap["fallbacks"] as? [String] { fallbackModels = fb }
-        if let eff = snap["effort"] as? String, let parsed = EffortLevel(rawValue: eff) {
+        if let model = snap["model"] as? String, activeModel != model { activeModel = model }
+        if let defModel = snap["defaultModel"] as? String, defaultModel != defModel { defaultModel = defModel }
+        if let rolesObj = snap["roles"] as? [String: String], modelRoles != rolesObj { modelRoles = rolesObj }
+        if let fb = snap["fallbacks"] as? [String], fallbackModels != fb { fallbackModels = fb }
+        if let eff = snap["effort"] as? String, let parsed = EffortLevel(rawValue: eff), effortLevel != parsed {
             effortLevel = parsed
         }
-        if let ag = snap["agent"] as? [String: Any], let name = ag["name"] as? String {
+        if let ag = snap["agent"] as? [String: Any], let name = ag["name"] as? String, activeAgent != name {
             activeAgent = name
         }
-        if let y = snap["yolo"] as? Bool { yolo = y }
+        if let y = snap["yolo"] as? Bool, yolo != y { yolo = y }
 
         if let toolsList = snap["builtinTools"] as? [String], !toolsList.isEmpty {
             builtinTools = toolsList
@@ -1886,10 +1959,14 @@ final class AnvilClient: ObservableObject {
             }
         }
 
-        if rebuilt.count > Self.maxFeedItems {
-            entries = Array(rebuilt.suffix(Self.maxFeedItems))
-        } else {
-            entries = rebuilt
+        let nextEntries: [ChatEntry] = rebuilt.count > Self.maxFeedItems
+            ? Array(rebuilt.suffix(Self.maxFeedItems))
+            : rebuilt
+        if entries != nextEntries {
+            entries = nextEntries
+        }
+        if !sessionId.isEmpty {
+            cacheEntries(nextEntries, for: sessionId)
         }
     }
 

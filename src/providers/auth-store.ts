@@ -34,6 +34,7 @@ interface EncryptedAuthEnvelope {
 
 let cachedMasterKey: { key: Buffer; backend: "keychain-aes256gcm" | "env-aes256gcm" } | null = null;
 let keychainUnavailable = false;
+let keychainCheckedMissing = false;
 let cachedAuthStore: {
   filePath: string;
   mtimeMs: number;
@@ -44,6 +45,7 @@ let cachedAuthStore: {
 export function resetAuthKeyCacheForTesting(): void {
   cachedMasterKey = null;
   keychainUnavailable = false;
+  keychainCheckedMissing = false;
   cachedAuthStore = null;
 }
 
@@ -170,6 +172,7 @@ function writeMacKeychainMasterKey(key: Buffer): boolean {
     // Verify round-trip read to ensure Keychain is actually accessible in this session
     const verified = readMacKeychainMasterKey();
     if (verified && crypto.timingSafeEqual(verified, key)) {
+      keychainCheckedMissing = false;
       return true;
     }
     keychainUnavailable = true;
@@ -193,10 +196,13 @@ function getOrCreateMasterKey(
   if (cachedMasterKey) return cachedMasterKey;
 
   if (process.platform === "darwin" && !keychainUnavailable) {
-    const existing = readMacKeychainMasterKey();
-    if (existing) {
-      cachedMasterKey = { key: existing, backend: "keychain-aes256gcm" };
-      return cachedMasterKey;
+    if (!keychainCheckedMissing) {
+      const existing = readMacKeychainMasterKey();
+      if (existing) {
+        cachedMasterKey = { key: existing, backend: "keychain-aes256gcm" };
+        return cachedMasterKey;
+      }
+      keychainCheckedMissing = true;
     }
     if (createIfMissing) {
       const generated = crypto.randomBytes(32);

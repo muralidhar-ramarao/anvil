@@ -9,6 +9,7 @@ import type {
   EffortLevel,
   ExecutionMode,
   McpServerState,
+  Message,
   PermissionDecision,
   PermissionRequest,
 } from "../types.js";
@@ -204,6 +205,70 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
     });
   });
 
+  const MAX_WIRE_MESSAGES = 250;
+  const MAX_WIRE_TOOL_CHARS = 16_384;
+
+  /**
+   * Prepares messages for stdio NDJSON transport:
+   * - Caps history to the most recent 250 messages (matching GUI feed cap)
+   * - Strips multi-MB base64 `image.data` blobs (GUI only renders attachment counts, not raw PNGs)
+   * - Caps oversized `tool_result` outputs & diffs to 16 KB
+   */
+  const serializeMessagesForWire = (messages: Message[]): Message[] => {
+    const sliced =
+      messages.length > MAX_WIRE_MESSAGES
+        ? messages.slice(messages.length - MAX_WIRE_MESSAGES)
+        : messages;
+    return sliced.map((msg) => ({
+      ...msg,
+      content: msg.content.map((part): ContentPart => {
+        if (part.type === "image") {
+          return {
+            type: "image",
+            mediaType: part.mediaType,
+            data: "",
+          };
+        }
+        if (part.type === "tool_result") {
+          const content =
+            part.content.length > MAX_WIRE_TOOL_CHARS
+              ? `${part.content.slice(0, MAX_WIRE_TOOL_CHARS)}\n…(truncated)`
+              : part.content;
+          const diff =
+            part.diff && part.diff.length > MAX_WIRE_TOOL_CHARS
+              ? `${part.diff.slice(0, MAX_WIRE_TOOL_CHARS)}\n…(truncated)`
+              : part.diff;
+          return { ...part, content, ...(diff !== undefined ? { diff } : {}) };
+        }
+        return part;
+      }),
+    }));
+  };
+
+  /**
+   * Fast lightweight payload for `switch_session` — omits static workspace metadata
+   * (providers, plugins, skills, commands, agentsDetailed, mcpServers) that never changes
+   * when moving between sessions in the same workspace.
+   */
+  const buildSessionSwitchPayload = (includeSessions: boolean): Record<string, unknown> => {
+    const payload: Record<string, unknown> = {
+      sessionId: runtime.session.id,
+      mode: runtime.getActiveMode(),
+      model: runtime.getActiveModel(),
+      effort: runtime.getEffort(),
+      agent: runtime.getActiveAgentRaw(),
+      todos: runtime.session.getTodos(),
+      usage: runtime.session.getTotalUsage(),
+      context: runtime.getContextBreakdown(),
+      latency: runtime.getLatencySummary(),
+      messages: serializeMessagesForWire(runtime.session.getAllActiveMessages()),
+    };
+    if (includeSessions) {
+      payload.sessions = SessionStore.listSessions(runtime.cwd).slice(0, 50);
+    }
+    return payload;
+  };
+
   const buildSnapshot = (options?: SnapshotOptions) => {
     const includeMessages = options?.includeMessages ?? false;
     const includeSessions = options?.includeSessions ?? false;
@@ -269,7 +334,7 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       snap.sessions = SessionStore.listSessions(runtime.cwd).slice(0, options?.sessionLimit ?? 50);
     }
     if (includeMessages) {
-      snap.messages = runtime.session.getAllActiveMessages();
+      snap.messages = serializeMessagesForWire(runtime.session.getAllActiveMessages());
     }
     return snap;
   };
@@ -373,7 +438,7 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
         validateRpcParams("get_messages", rawParams);
         sendOk(id, {
           sessionId: runtime.session.id,
-          messages: runtime.session.getAllActiveMessages(),
+          messages: serializeMessagesForWire(runtime.session.getAllActiveMessages()),
         });
         return;
       }
@@ -546,7 +611,9 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
           p.sessionId,
           p.overrideModel ? { overrideModel: p.overrideModel } : undefined
         );
-        sendOk(id, buildSnapshot({ includeMessages: true, includeSessions: true }));
+        // Only rescan session list on disk when creating a new session or overriding its sticky model
+        const needsSessionList = !p.sessionId || Boolean(p.overrideModel);
+        sendOk(id, buildSessionSwitchPayload(needsSessionList));
         return;
       }
 

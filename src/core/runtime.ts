@@ -1,5 +1,6 @@
 import { execSync } from "node:child_process";
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
 import path from "node:path";
 import {
   AgentRegistry,
@@ -144,6 +145,11 @@ export class AnvilRuntime extends EventEmitter {
   readonly permissions: PermissionEngine;
   readonly latency: LatencyTracker;
   session: SessionStore;
+  private readonly sessionCache = new Map<
+    string,
+    { mtimeMs: number; size: number; store: SessionStore }
+  >();
+  private static readonly MAX_CACHED_SESSIONS = 12;
 
   private defaultModelSpec: string;
   private activeModel: string;
@@ -487,7 +493,44 @@ export class AnvilRuntime extends EventEmitter {
     }
   }
 
+  private cacheSessionStore(store: SessionStore): void {
+    try {
+      const stat = fs.statSync(store.filePath);
+      this.sessionCache.delete(store.id);
+      this.sessionCache.set(store.id, { mtimeMs: stat.mtimeMs, size: stat.size, store });
+      if (this.sessionCache.size > AnvilRuntime.MAX_CACHED_SESSIONS) {
+        const oldestKey = this.sessionCache.keys().next().value;
+        if (oldestKey) this.sessionCache.delete(oldestKey);
+      }
+    } catch {
+      // ignore stat errors
+    }
+  }
+
+  private loadOrReuseSession(sessionId: string): SessionStore {
+    const cached = this.sessionCache.get(sessionId);
+    if (cached) {
+      try {
+        const stat = fs.statSync(cached.store.filePath);
+        if (stat.mtimeMs === cached.mtimeMs && stat.size === cached.size) {
+          // Promote to MRU
+          this.sessionCache.delete(sessionId);
+          this.sessionCache.set(sessionId, cached);
+          return cached.store;
+        }
+      } catch {
+        this.sessionCache.delete(sessionId);
+      }
+    }
+    const fresh = new SessionStore(this.cwd, sessionId);
+    this.cacheSessionStore(fresh);
+    return fresh;
+  }
+
   switchSession(sessionId?: string, opts?: { overrideModel?: string }): SessionStore {
+    if (this.session) {
+      this.cacheSessionStore(this.session);
+    }
     if (!sessionId) {
       const targetModel = opts?.overrideModel
         ? this.router.resolveSpec(opts.overrideModel).spec
@@ -497,18 +540,21 @@ export class AnvilRuntime extends EventEmitter {
         model: targetModel,
         agent: this.activeAgentName,
       });
+      this.cacheSessionStore(this.session);
     } else {
-      this.session = new SessionStore(this.cwd, sessionId);
+      this.session = this.loadOrReuseSession(sessionId);
       const sticky = this.session.getStickyModel();
       if (opts?.overrideModel) {
         const overrideSpec = this.router.resolveSpec(opts.overrideModel).spec;
         this.activeModel = overrideSpec;
         this.session.recordModelChange(overrideSpec, sticky);
+        this.cacheSessionStore(this.session);
       } else if (sticky) {
         this.activeModel = this.router.resolveSpec(sticky).spec;
       } else {
         this.activeModel = this.defaultModelSpec;
         this.session.recordModelChange(this.activeModel);
+        this.cacheSessionStore(this.session);
       }
     }
     this.emit("todos_updated", { todos: this.session.getTodos() });
@@ -518,11 +564,13 @@ export class AnvilRuntime extends EventEmitter {
 
   clearCurrentSession(): void {
     this.session.clearInPlace(this.getActiveModel(), this.activeAgentName);
+    this.cacheSessionStore(this.session);
     this.emit("todos_updated", { todos: [] });
     this.emitStateChanged();
   }
 
   deleteSession(sessionId: string): boolean {
+    this.sessionCache.delete(sessionId);
     const deleted = SessionStore.deleteSession(this.cwd, sessionId);
     if (deleted && this.session.id === sessionId) {
       const remaining = SessionStore.listSessions(this.cwd);
