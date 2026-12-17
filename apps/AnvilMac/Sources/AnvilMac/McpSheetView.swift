@@ -85,7 +85,7 @@ struct McpSheetView: View {
                 Text("Add / Edit MCP Server (JSON)")
                     .font(.headline)
             } else {
-                Label("MCP Servers & Tools", systemImage: "network")
+                Label("MCP Servers & Tools", systemImage: "puzzlepiece")
                     .font(.headline)
             }
 
