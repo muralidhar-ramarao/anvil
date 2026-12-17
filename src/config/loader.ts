@@ -388,6 +388,47 @@ export function loadConfig(options: LoadConfigOptions): LoadedConfigResult {
       }
     }
 
+    // Apply GUI/CLI model & provider routing overrides from settings.json
+    if (typeof interpolated.defaultModel === "string" && interpolated.defaultModel.trim()) {
+      config.defaultModel = interpolated.defaultModel.trim();
+    }
+    if (interpolated.roles && typeof interpolated.roles === "object") {
+      config.roles = {
+        ...config.roles,
+        ...(interpolated.roles as AnvilConfig["roles"]),
+      };
+    }
+    if (Array.isArray(interpolated.fallbacks)) {
+      config.fallbacks = interpolated.fallbacks.filter(
+        (x): x is string => typeof x === "string" && x.trim().length > 0
+      );
+    }
+    if (interpolated.aliases && typeof interpolated.aliases === "object") {
+      config.aliases = {
+        ...config.aliases,
+        ...(interpolated.aliases as Record<string, string>),
+      };
+    }
+    if (interpolated.providers && typeof interpolated.providers === "object") {
+      config.providers = mergeProviders(
+        config.providers,
+        interpolated.providers as Record<string, Partial<ProviderConfig>>
+      );
+    }
+    if (Array.isArray(interpolated.disabledExtensions)) {
+      const existing = new Set(config.disabledExtensions ?? []);
+      for (const item of interpolated.disabledExtensions) {
+        if (typeof item === "string" && item.trim()) existing.add(item.trim());
+      }
+      config.disabledExtensions = Array.from(existing);
+    }
+    if (interpolated.skills && typeof interpolated.skills === "object") {
+      config.skills = {
+        ...(config.skills ?? {}),
+        ...(interpolated.skills as Record<string, { enabled?: boolean }>),
+      };
+    }
+
     // Apply agent enable/disable & overrides
     if (interpolated.agents && typeof interpolated.agents === "object") {
       for (const [name, patch] of Object.entries(
@@ -409,7 +450,7 @@ export function loadConfig(options: LoadConfigOptions): LoadedConfigResult {
     // Smart auto-detection: if ANTHROPIC_API_KEY isn't set, pick first configured cloud provider
     if (!env.ANTHROPIC_API_KEY) {
       if (env.OPENAI_API_KEY) config.defaultModel = "openai/gpt-4.1";
-      else if (env.GEMINI_API_KEY) config.defaultModel = "gemini/gemini-2.5-pro";
+      else if (env.GEMINI_API_KEY) config.defaultModel = "gemini/gemini-3.5-flash-lite";
       else if (env.OPENROUTER_API_KEY)
         config.defaultModel = "openrouter/anthropic/claude-sonnet-4.5";
       else if (env.DEEPSEEK_API_KEY) config.defaultModel = "deepseek/deepseek-chat";

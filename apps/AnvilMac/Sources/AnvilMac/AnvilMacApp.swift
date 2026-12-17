@@ -36,6 +36,30 @@ struct AnvilMacApp: App {
                 .keyboardShortcut("a", modifiers: [.command, .shift])
             }
 
+            CommandMenu("View") {
+                Button(client.rightPanelVisible ? "Hide Right Panel" : "Show Right Panel") {
+                    client.toggleRightPanel()
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+
+                Divider()
+
+                Button("File Explorer") {
+                    client.openRightPanel(.files)
+                }
+                .keyboardShortcut("1", modifiers: [.command, .option])
+
+                Button("MCP Servers Panel") {
+                    client.openRightPanel(.mcp)
+                }
+                .keyboardShortcut("2", modifiers: [.command, .option])
+
+                Button("Browser Panel") {
+                    client.openRightPanel(.browser)
+                }
+                .keyboardShortcut("3", modifiers: [.command, .option])
+            }
+
             CommandMenu("Agent") {
                 Button("Clear Screen") {
                     client.clearScreen()
@@ -63,6 +87,10 @@ struct AnvilMacApp: App {
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
             }
+        }
+
+        Settings {
+            SettingsWindowView(client: client)
         }
     }
 }

@@ -560,7 +560,11 @@ if [[ "$OS_NAME" == "Darwin" ]] && [[ -x "$SCRIPT_DIR/apps/AnvilMac/build-app.sh
       else
         echo -e "${C_BOLD}5/${TOTAL_STEPS} Building & installing native macOS app (/Applications/Anvil.app)...${C_RESET}"
       fi
-      "$SCRIPT_DIR/apps/AnvilMac/build-app.sh" --install --cli-script "$CLI_TARGET"
+      BUILD_APP_ARGS=(--install --cli-script "$CLI_TARGET")
+      if [[ "$AUTO_YES" == "true" ]]; then
+        BUILD_APP_ARGS+=(--yes)
+      fi
+      "$SCRIPT_DIR/apps/AnvilMac/build-app.sh" "${BUILD_APP_ARGS[@]}"
     else
       warn "5/${TOTAL_STEPS} Cannot build native Anvil.app (requires macOS 14+ and Xcode Command Line Tools)."
       hint "Install Xcode CLT with: xcode-select --install — then re-run ./setup.sh --mac-app"

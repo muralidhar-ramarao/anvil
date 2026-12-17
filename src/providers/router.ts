@@ -9,6 +9,7 @@ import type {
   TokenUsage,
 } from "../types.js";
 import { AnthropicProvider } from "./anthropic.js";
+import { isLocalProvider, resolveProviderCredential } from "./auth-store.js";
 import { GeminiProvider } from "./gemini.js";
 import { OpenAICompatibleProvider } from "./openai-compatible.js";
 
@@ -272,62 +273,109 @@ export class ModelRouter {
   }
 
   /**
-   * Lists all known models (built-in catalog + config custom models + live discovery from local/configured providers).
+   * Lists available models by pinging live API endpoints for connected cloud providers
+   * and reachable local servers (Ollama, LM Studio, vLLM).
+   * Static catalog metadata is only used to enrich pricing/capabilities — never to advertise
+   * models from providers that are not logged in or reachable.
    */
   async discoverModels(includeLive = true): Promise<ModelInfo[]> {
     const models = new Map<string, ModelInfo>();
-
+    const catalogMeta = new Map<string, ModelInfo>();
     for (const m of BUILTIN_MODEL_CATALOG) {
-      models.set(`${m.provider}/${m.id}`, m);
+      catalogMeta.set(`${m.provider}/${m.id}`, m);
     }
 
-    // Add config-defined custom models
-    for (const [providerId, pConf] of Object.entries(this.config.providers)) {
-      if (pConf.enabled === false) continue;
-      if (pConf.defaultModel && !models.has(`${providerId}/${pConf.defaultModel}`)) {
-        models.set(`${providerId}/${pConf.defaultModel}`, {
-          id: pConf.defaultModel,
-          provider: providerId,
-          name: pConf.defaultModel,
-          contextWindow: 128_000,
-          maxOutputTokens: 16_384,
-          supportsTools: true,
-        });
+    if (!includeLive) {
+      for (const m of BUILTIN_MODEL_CATALOG) {
+        models.set(`${m.provider}/${m.id}`, m);
       }
-      for (const [mId, meta] of Object.entries(pConf.models ?? {})) {
-        models.set(`${providerId}/${mId}`, {
-          id: mId,
-          provider: providerId,
-          name: meta.name ?? mId,
-          contextWindow: meta.contextWindow ?? 128_000,
-          maxOutputTokens: meta.maxOutputTokens ?? 16_384,
-          supportsTools: meta.supportsTools ?? true,
-          supportsThinking: meta.supportsThinking,
-          supportsVision: meta.supportsVision,
-          inputCostPerMillion: meta.inputCostPerMillion,
-          outputCostPerMillion: meta.outputCostPerMillion,
-        });
+      for (const [providerId, pConf] of Object.entries(this.config.providers)) {
+        if (pConf.enabled === false) continue;
+        for (const [mId, meta] of Object.entries(pConf.models ?? {})) {
+          models.set(`${providerId}/${mId}`, {
+            id: mId,
+            provider: providerId,
+            name: meta.name ?? mId,
+            contextWindow: meta.contextWindow ?? 128_000,
+            maxOutputTokens: meta.maxOutputTokens ?? 16_384,
+            supportsTools: meta.supportsTools ?? true,
+            supportsThinking: meta.supportsThinking,
+            supportsVision: meta.supportsVision,
+            inputCostPerMillion: meta.inputCostPerMillion,
+            outputCostPerMillion: meta.outputCostPerMillion,
+          });
+        }
       }
+      return Array.from(models.values());
     }
 
-    if (includeLive) {
-      const checks = Object.values(this.config.providers)
-        .filter((p) => p.enabled !== false)
-        .map(async (pConf) => {
-          const adapter =
-            this.customProviders.get(pConf.id) ?? this.adapters.get(pConf.api);
-          if (!adapter?.listModels) return;
-          const discovered = await adapter.listModels(pConf).catch(() => []);
-          for (const m of discovered) {
-            const key = `${m.provider}/${m.id}`;
-            if (!models.has(key)) {
-              models.set(key, m);
-            }
+    // Live discovery: ping only enabled providers that have valid auth OR run locally
+    const checks = Object.values(this.config.providers)
+      .filter((p) => p.enabled !== false)
+      .map(async (pConf) => {
+        const local = isLocalProvider(pConf);
+        const cred = resolveProviderCredential(pConf);
+        const isAvailable = local || cred.source !== "none";
+        if (!isAvailable) return;
+
+        // Always include explicitly user-registered custom models for available providers
+        for (const [mId, meta] of Object.entries(pConf.models ?? {})) {
+          models.set(`${pConf.id}/${mId}`, {
+            id: mId,
+            provider: pConf.id,
+            name: meta.name ?? mId,
+            contextWindow: meta.contextWindow ?? 128_000,
+            maxOutputTokens: meta.maxOutputTokens ?? 16_384,
+            supportsTools: meta.supportsTools ?? true,
+            supportsThinking: meta.supportsThinking,
+            supportsVision: meta.supportsVision,
+            inputCostPerMillion: meta.inputCostPerMillion,
+            outputCostPerMillion: meta.outputCostPerMillion,
+          });
+        }
+
+        const adapter =
+          this.customProviders.get(pConf.id) ?? this.adapters.get(pConf.api);
+        const discovered = adapter?.listModels
+          ? await adapter.listModels(pConf).catch(() => [])
+          : [];
+
+        for (const m of discovered) {
+          const key = `${m.provider}/${m.id}`;
+          const meta = catalogMeta.get(key);
+          models.set(key, {
+            ...(meta ?? {}),
+            ...m,
+            contextWindow: m.contextWindow || meta?.contextWindow || 128_000,
+            maxOutputTokens: m.maxOutputTokens || meta?.maxOutputTokens || 16_384,
+            supportsThinking: m.supportsThinking ?? meta?.supportsThinking,
+            supportsVision: m.supportsVision ?? meta?.supportsVision,
+            inputCostPerMillion: m.inputCostPerMillion ?? meta?.inputCostPerMillion,
+            outputCostPerMillion: m.outputCostPerMillion ?? meta?.outputCostPerMillion,
+          });
+        }
+
+        // If a connected cloud provider didn't implement /models or timed out, expose its configured defaultModel
+        if (!local && discovered.length === 0 && pConf.defaultModel) {
+          const key = `${pConf.id}/${pConf.defaultModel}`;
+          if (!models.has(key)) {
+            const meta = catalogMeta.get(key);
+            models.set(
+              key,
+              meta ?? {
+                id: pConf.defaultModel,
+                provider: pConf.id,
+                name: pConf.defaultModel,
+                contextWindow: 128_000,
+                maxOutputTokens: 16_384,
+                supportsTools: true,
+              }
+            );
           }
-        });
-      await Promise.allSettled(checks);
-    }
+        }
+      });
 
+    await Promise.allSettled(checks);
     return Array.from(models.values());
   }
 }

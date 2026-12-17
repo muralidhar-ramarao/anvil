@@ -243,6 +243,175 @@ struct SessionItem: Identifiable, Equatable {
     let title: String
     let messageCount: Int
     let updatedAt: Date
+    let model: String?
+    let originalModel: String?
+
+    var shortModelLabel: String? {
+        guard let m = model, !m.isEmpty else { return nil }
+        if let idx = m.lastIndex(of: "/") {
+            return String(m[m.index(after: idx)...])
+        }
+        return m
+    }
+}
+
+enum RightPanelTab: String, CaseIterable, Identifiable, Equatable {
+    case files
+    case mcp
+    case browser
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .files: return "Files"
+        case .mcp: return "MCP"
+        case .browser: return "Browser"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .files: return "folder"
+        case .mcp: return "network"
+        case .browser: return "safari"
+        }
+    }
+}
+
+enum SettingsTab: String, CaseIterable, Identifiable, Equatable {
+    case providers
+    case models
+    case mcp
+    case plugins
+    case skills
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .providers: return "Providers & Auth"
+        case .models: return "Models"
+        case .mcp: return "MCP Servers"
+        case .plugins: return "Plugins"
+        case .skills: return "Skills"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .providers: return "key.horizontal"
+        case .models: return "cpu"
+        case .mcp: return "network"
+        case .plugins: return "puzzlepiece.extension"
+        case .skills: return "wand.and.stars"
+        }
+    }
+}
+
+struct ProviderAuthInfo: Identifiable, Equatable {
+    var id: String { providerId }
+    let providerId: String
+    let name: String
+    let api: String
+    let baseUrl: String?
+    let defaultModel: String?
+    let apiKeyEnv: String?
+    let isLocal: Bool
+    let isBuiltin: Bool
+    let enabled: Bool
+    let connected: Bool
+    let authMethod: String // "oauth_pkce" | "oauth_device" | "api_key" | "env" | "local" | "none"
+    let supportedAuth: String // "oauth_pkce" | "oauth_device" | "api_key" | "local"
+    let consoleUrl: String?
+    let maskedKey: String?
+    let accountLabel: String?
+    let oauthClientIdConfigured: Bool
+
+    var statusLabel: String {
+        if isLocal { return "Local" }
+        guard connected else { return "Not Logged In" }
+        switch authMethod {
+        case "oauth_pkce", "oauth_device":
+            return accountLabel ?? "Logged In (Safari)"
+        case "env":
+            return "Connected (Env)"
+        case "api_key":
+            return accountLabel ?? "Logged In"
+        default:
+            return "Connected"
+        }
+    }
+}
+
+struct ProviderAuthFlowStart: Equatable {
+    let flowId: String
+    let providerId: String
+    let mode: String // "oauth_pkce" | "oauth_device" | "guided_api_key"
+    let authUrl: String
+    let userCode: String?
+    let message: String
+}
+
+struct ProviderTestResult: Equatable {
+    let ok: Bool
+    let latencyMs: Int
+    let modelCount: Int?
+    let error: String?
+}
+
+struct PluginInfo: Identifiable, Equatable {
+    var id: String { filePath }
+    let filePath: String
+    let name: String
+    let scope: String // "global" | "project" | "config"
+    let enabled: Bool
+    let status: String // "loaded" | "disabled" | "blocked" | "error"
+    let error: String?
+    let tools: [String]
+    let commands: [String]
+    let providers: [String]
+    let agents: [String]
+    let hooks: [String]
+}
+
+struct SkillItem: Identifiable, Equatable {
+    var id: String { "\(source):\(slug)" }
+    let name: String
+    let slug: String
+    let description: String
+    let instructions: String
+    let tags: [String]
+    let version: String?
+    let source: String // "global" | "project"
+    let filePath: String
+    let enabled: Bool
+}
+
+struct SlashCommandItem: Identifiable, Equatable {
+    var id: String { "\(source):\(name)" }
+    let name: String
+    let usage: String
+    let description: String
+    let source: String // "builtin" | "plugin" | "mcp"
+
+    var takesArguments: Bool {
+        usage.contains("[") || usage.contains("<")
+    }
+
+    var argumentHint: String? {
+        let prefix = "/\(name)"
+        guard usage.hasPrefix(prefix) else { return nil }
+        let rest = usage.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+        return rest.isEmpty ? nil : rest
+    }
+}
+
+struct QueuedMessage: Identifiable, Equatable {
+    let id: String
+    var text: String
+    var attachments: [ComposerAttachment]
+    let createdAt: Date
 }
 
 struct DiscoveredModel: Identifiable, Equatable {
@@ -279,4 +448,38 @@ struct UsageStats: Equatable {
     var outputTokens: Int = 0
     var cacheReadTokens: Int = 0
     var costUsd: Double = 0
+}
+
+struct TurnLatencyStats: Equatable {
+    var model: String = ""
+    var effort: String = "medium"
+    var preflightMs: Int = 0
+    var httpHeadersMs: Int? = nil
+    var ttftMs: Int? = nil
+    var firstTextMs: Int? = nil
+    var thinkingMs: Int = 0
+    var streamMs: Int = 0
+    var toolMs: Int = 0
+    var totalMs: Int = 0
+    var steps: Int = 1
+    var outputTokens: Int = 0
+    var tokensPerSec: Int = 0
+
+    static func formatMs(_ ms: Int?) -> String {
+        guard let ms else { return "—" }
+        if ms < 1000 { return "\(ms)ms" }
+        return String(format: "%.2fs", Double(ms) / 1000.0)
+    }
+}
+
+struct LatencySummary: Equatable {
+    var count: Int = 0
+    var last: TurnLatencyStats? = nil
+    var avgTtftMs: Int = 0
+    var p50TtftMs: Int = 0
+    var p95TtftMs: Int = 0
+    var avgHttpHeadersMs: Int = 0
+    var avgPreflightMs: Int = 0
+    var avgTotalMs: Int = 0
+    var p95TotalMs: Int = 0
 }

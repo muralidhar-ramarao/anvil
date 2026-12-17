@@ -11,6 +11,17 @@ import { isRetryableStatus, parseSSEStream, resolveApiKey } from "./sse.js";
 
 function toAnthropicMessages(messages: Message[]): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
+  const idMap = new Map<string, string>();
+  let idSeq = 1;
+  const sanitizeToolId = (rawId: string): string => {
+    if (/^[a-zA-Z0-9_-]{1,64}$/.test(rawId)) return rawId;
+    const existing = idMap.get(rawId);
+    if (existing) return existing;
+    const cleaned = rawId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48);
+    const mapped = `toolu_${cleaned || "call"}_${idSeq++}`;
+    idMap.set(rawId, mapped);
+    return mapped;
+  };
 
   for (const msg of messages) {
     if (msg.role === "system") continue;
@@ -20,7 +31,7 @@ function toAnthropicMessages(messages: Message[]): Array<Record<string, unknown>
         .filter((p) => p.type === "tool_result")
         .map((p) => ({
           type: "tool_result",
-          tool_use_id: p.toolUseId,
+          tool_use_id: sanitizeToolId(p.toolUseId),
           content: p.content,
           is_error: p.isError ?? false,
         }));
@@ -50,14 +61,14 @@ function toAnthropicMessages(messages: Message[]): Array<Record<string, unknown>
       } else if (part.type === "tool_use") {
         blocks.push({
           type: "tool_use",
-          id: part.id,
+          id: sanitizeToolId(part.id),
           name: part.name,
           input: part.input,
         });
       } else if (part.type === "tool_result") {
         blocks.push({
           type: "tool_result",
-          tool_use_id: part.toolUseId,
+          tool_use_id: sanitizeToolId(part.toolUseId),
           content: part.content,
           is_error: part.isError ?? false,
         });
@@ -155,6 +166,7 @@ export class AnthropicProvider implements ModelProvider {
       ...(params.headers ?? {}),
     };
 
+    const fetchStartedAt = Date.now();
     let response: Response;
     try {
       response = await fetch(url, {
@@ -172,6 +184,8 @@ export class AnthropicProvider implements ModelProvider {
       return;
     }
 
+    const httpHeadersMs = Date.now() - fetchStartedAt;
+
     if (!response.ok || !response.body) {
       const errText = await response.text().catch(() => response.statusText);
       yield {
@@ -182,6 +196,8 @@ export class AnthropicProvider implements ModelProvider {
       };
       return;
     }
+
+    yield { type: "http_connected", httpHeadersMs };
 
     const activeBlocks = new Map<
       number,
@@ -306,7 +322,7 @@ export class AnthropicProvider implements ModelProvider {
     if (!apiKey) return [];
     const baseUrl = (config.baseUrl || "https://api.anthropic.com").replace(/\/+$/, "");
     try {
-      const res = await fetch(`${baseUrl}/v1/models`, {
+      const res = await fetch(`${baseUrl}/v1/models?limit=100`, {
         headers: {
           "x-api-key": apiKey,
           "anthropic-version": "2023-06-01",

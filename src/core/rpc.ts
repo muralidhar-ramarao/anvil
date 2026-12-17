@@ -1,14 +1,10 @@
 import readline from "node:readline";
-import { updateSettingsFile } from "../config/settings-store.js";
-import {
-  deleteMcpServerFromFile,
-  formatMcpParametersSummary,
-  parseMcpJsonInput,
-  saveMcpServersToFile,
-} from "../mcp/config-store.js";
+import { getAuthStorageInfo, listProviderAuthStatuses } from "../providers/auth-store.js";
+import { cancelOAuthFlow } from "../providers/oauth.js";
 import { SessionStore } from "../session/store.js";
 import type {
-  AgentProfile,
+  BrowserCommandPayload,
+  BrowserCommandResult,
   ContentPart,
   EffortLevel,
   ExecutionMode,
@@ -16,7 +12,17 @@ import type {
   PermissionDecision,
   PermissionRequest,
 } from "../types.js";
-import { executeSlashCommand } from "./commands.js";
+import { APP_VERSION } from "../version.js";
+import { BUILTIN_SLASH_COMMANDS, executeSlashCommand } from "./commands.js";
+import { handleExtensionsSkillsRpc } from "./rpc-handlers/extensions-skills.js";
+import { handleMcpAgentsRpc } from "./rpc-handlers/mcp-agents.js";
+import { handleProviderRpc } from "./rpc-handlers/providers.js";
+import {
+  serializeAgentDetail,
+  serializeMcpServer,
+  type RpcHandlerContext,
+  type SnapshotOptions,
+} from "./rpc-handlers/types.js";
 import {
   isKnownRpcMethod,
   RPC_CAPABILITIES,
@@ -39,53 +45,12 @@ const BUILTIN_TOOL_LIST = [
   "grep",
   "ls",
   "webfetch",
+  "web_search",
+  "browser",
   "subagent",
   "todo_read",
   "todo_write",
 ];
-
-function serializeAgentDetail(a: AgentProfile): Record<string, unknown> {
-  return {
-    name: a.name,
-    badge: a.badge ?? a.name.toUpperCase(),
-    color: a.color ?? "cyan",
-    description: a.description,
-    systemPrompt: a.systemPrompt,
-    model: a.model ?? null,
-    effort: a.effort ?? null,
-    readOnly: Boolean(a.readOnly),
-    enabled: a.name === "default" ? true : a.enabled !== false,
-    source: a.source ?? "builtin",
-    allowedTools: a.allowedTools ?? [],
-    deniedTools: a.deniedTools ?? [],
-    allowedMcpServers: Array.isArray(a.allowedMcpServers) ? a.allowedMcpServers : null,
-    permissions: a.permissions ?? [],
-  };
-}
-
-function serializeMcpServer(s: McpServerState): Record<string, unknown> {
-  const disabledSet = new Set(s.config.disabledTools ?? []);
-  const cleanConfig = { ...s.config };
-  const configJson = JSON.stringify({ mcpServers: { [s.name]: cleanConfig } }, null, 2);
-  return {
-    name: s.name,
-    status: s.status,
-    error: s.error ?? null,
-    source: s.source ?? "global",
-    enabled: s.config.enabled !== false,
-    disabledTools: s.config.disabledTools ?? [],
-    configJson,
-    tools: s.tools.map((t) => ({
-      name: t.name,
-      qualifiedName: t.qualifiedName,
-      description: t.description,
-      parametersSummary: formatMcpParametersSummary(t.inputSchema),
-      enabled: !disabledSet.has(t.name) && !disabledSet.has(t.qualifiedName),
-    })),
-    resources: s.resources,
-    prompts: s.prompts,
-  };
-}
 
 /**
  * Bidirectional NDJSON JSON-RPC server over stdio (Protocol v1).
@@ -156,12 +121,50 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
   const pendingPerms = new Map<string, (decision: PermissionDecision) => void>();
   let permCounter = 1;
 
+  const pendingBrowserCalls = new Map<string, (result: BrowserCommandResult) => void>();
+  let browserCounter = 1;
+
   const resolvePendingPermissions = (feedback: string) => {
     for (const resolve of pendingPerms.values()) {
       resolve({ allowed: false, feedback });
     }
     pendingPerms.clear();
   };
+
+  const resolvePendingBrowserCalls = (error: string) => {
+    for (const resolve of pendingBrowserCalls.values()) {
+      resolve({ ok: false, error });
+    }
+    pendingBrowserCalls.clear();
+  };
+
+  runtime.setBrowserHandler(
+    (cmd: BrowserCommandPayload, signal: AbortSignal) =>
+      new Promise<BrowserCommandResult>((resolve) => {
+        if (signal.aborted) {
+          resolve({ ok: false, error: "Browser action aborted" });
+          return;
+        }
+        const requestId = `brw_${browserCounter++}_${Date.now()}`;
+        const cleanup = () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", onAbort);
+          pendingBrowserCalls.delete(requestId);
+        };
+        const finish = (res: BrowserCommandResult) => {
+          cleanup();
+          resolve(res);
+        };
+        const onAbort = () => finish({ ok: false, error: "Browser action aborted" });
+        const timer = setTimeout(() => {
+          finish({ ok: false, error: "Timed out waiting for embedded browser response (35s)" });
+        }, 35_000);
+        signal.addEventListener("abort", onAbort, { once: true });
+        pendingBrowserCalls.set(requestId, finish);
+
+        emitEvent("browser_command", { requestId, ...cmd });
+      })
+  );
 
   runtime.setPrompter(
     (request: PermissionRequest) =>
@@ -178,7 +181,6 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       })
   );
 
-  // Forward all live runtime events to GUI client
   const forward = (eventName: string) => {
     runtime.on(eventName, (data: unknown) => emitEvent(eventName, data));
   };
@@ -202,17 +204,13 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
     });
   });
 
-  const buildSnapshot = (options?: {
-    includeMessages?: boolean;
-    includeSessions?: boolean;
-    sessionLimit?: number;
-  }) => {
+  const buildSnapshot = (options?: SnapshotOptions) => {
     const includeMessages = options?.includeMessages ?? false;
     const includeSessions = options?.includeSessions ?? false;
     const snap: Record<string, unknown> = {
       protocolVersion: RPC_PROTOCOL_VERSION,
       capabilities: [...RPC_CAPABILITIES],
-      version: "0.4.0",
+      version: APP_VERSION,
       cwd: runtime.cwd,
       workspaceTrusted: runtime.workspaceTrusted,
       gitBranch: runtime.getGitBranch(),
@@ -225,6 +223,9 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
         readOnly: m.readOnly,
       })),
       model: runtime.getActiveModel(),
+      defaultModel: runtime.getDefaultModel(),
+      roles: runtime.config.roles,
+      fallbacks: runtime.config.fallbacks,
       effort: runtime.getEffort(),
       agent: runtime.getActiveAgentRaw(),
       agents: runtime.agents.list().map((a) => ({
@@ -238,9 +239,31 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       yolo: runtime.permissions.isYolo(),
       native: runtime.native.getStatus(),
       mcpServers: runtime.mcp.getServerStates().map(serializeMcpServer),
+      providers: listProviderAuthStatuses(runtime.config),
+      authStorage: getAuthStorageInfo(),
+      plugins: runtime.extensions.getAllDiscoveredExtensions(),
+      skills: runtime.skills.list(),
+      commands: [
+        ...BUILTIN_SLASH_COMMANDS.map((c) => ({ ...c, source: "builtin" })),
+        ...runtime.extensions.getCommands().map((c) => ({
+          name: c.name,
+          usage: c.usage || `/${c.name}`,
+          description: c.description,
+          source: "plugin",
+        })),
+        ...runtime.mcp.getServerStates().flatMap((srv) =>
+          (srv.prompts ?? []).map((pr) => ({
+            name: `mcp:${srv.name}:${pr.name}`,
+            usage: `/mcp:${srv.name}:${pr.name}`,
+            description: pr.description || `MCP prompt from ${srv.name}`,
+            source: "mcp",
+          }))
+        ),
+      ],
       todos: runtime.session.getTodos(),
       usage: runtime.session.getTotalUsage(),
       context: runtime.getContextBreakdown(),
+      latency: runtime.getLatencySummary(),
     };
     if (includeSessions) {
       snap.sessions = SessionStore.listSessions(runtime.cwd).slice(0, options?.sessionLimit ?? 50);
@@ -257,6 +280,14 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       return requested;
     }
     return runtime.workspaceTrusted ? "project" : "global";
+  };
+
+  const handlerCtx: RpcHandlerContext = {
+    runtime,
+    sendOk,
+    emitEvent,
+    buildSnapshot,
+    resolveSettingsScope,
   };
 
   const runTurnTracked = (text: string, extraParts: ContentPart[] = []) => {
@@ -286,6 +317,10 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
     method: RpcMethod,
     rawParams: unknown
   ): Promise<void> => {
+    if (await handleMcpAgentsRpc(id, method, rawParams, handlerCtx)) return;
+    if (await handleProviderRpc(id, method, rawParams, handlerCtx)) return;
+    if (await handleExtensionsSkillsRpc(id, method, rawParams, handlerCtx)) return;
+
     switch (method) {
       case "ping": {
         validateRpcParams("ping", rawParams);
@@ -465,172 +500,6 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
         return;
       }
 
-      // --- v0.4.0 Agent Management Endpoints ---
-
-      case "save_agent": {
-        const p = validateRpcParams("save_agent", rawParams);
-        const saved = runtime.agents.saveAgentProfile(
-          p.profile as Partial<AgentProfile> & { name: string },
-          p.scope
-        );
-        await runtime.reloadExtensions();
-        sendOk(id, {
-          agent: serializeAgentDetail(saved),
-          snapshot: buildSnapshot({ includeMessages: false, includeSessions: false }),
-        });
-        return;
-      }
-
-      case "delete_agent": {
-        const p = validateRpcParams("delete_agent", rawParams);
-        const deleted = runtime.agents.deleteAgentProfile(p.name);
-        if (runtime.getActiveAgentRaw().name === p.name) {
-          runtime.setActiveAgent("default");
-        }
-        await runtime.reloadExtensions();
-        sendOk(id, {
-          deleted,
-          snapshot: buildSnapshot({ includeMessages: false, includeSessions: false }),
-        });
-        return;
-      }
-
-      case "set_agent_enabled": {
-        const p = validateRpcParams("set_agent_enabled", rawParams);
-        const scope = resolveSettingsScope(p.scope);
-        const updated = runtime.agents.setAgentEnabled(p.name, p.enabled, scope);
-        if (!p.enabled && runtime.getActiveAgentRaw().name === p.name) {
-          runtime.setActiveAgent("default");
-        }
-        sendOk(id, {
-          agent: serializeAgentDetail(updated),
-          snapshot: buildSnapshot({ includeMessages: false, includeSessions: false }),
-        });
-        return;
-      }
-
-      // --- v0.4.0 MCP Management, Dry-Run Test & Per-Tool Endpoints ---
-
-      case "parse_mcp_json": {
-        const p = validateRpcParams("parse_mcp_json", rawParams);
-        const parsed = parseMcpJsonInput(p.json, p.name);
-        sendOk(id, {
-          serverNames: Object.keys(parsed.servers),
-          secretWarnings: parsed.secretWarnings,
-        });
-        return;
-      }
-
-      case "test_mcp": {
-        const p = validateRpcParams("test_mcp", rawParams);
-        if (p.server && !p.json) {
-          const state = runtime.mcp.getServerStates().find((s) => s.name === p.server);
-          if (!state) {
-            throw new RpcError("NOT_FOUND", `Unknown MCP server "${p.server}"`);
-          }
-          const outcome = await runtime.mcp.testServerConfig(p.server, state.config);
-          sendOk(id, { outcomes: [outcome], secretWarnings: [] });
-          return;
-        }
-        const parsed = parseMcpJsonInput(p.json ?? "", p.name);
-        const outcomes = [];
-        for (const [srvName, srvCfg] of Object.entries(parsed.servers)) {
-          outcomes.push(await runtime.mcp.testServerConfig(srvName, srvCfg));
-        }
-        sendOk(id, { outcomes, secretWarnings: parsed.secretWarnings });
-        return;
-      }
-
-      case "save_mcp": {
-        const p = validateRpcParams("save_mcp", rawParams);
-        const parsed = parseMcpJsonInput(p.json, p.name);
-
-        if (p.scope === "project" && !runtime.workspaceTrusted) {
-          if (p.trustWorkspace) {
-            await runtime.trustCurrentWorkspace();
-          } else {
-            throw new RpcError("WORKSPACE_UNTRUSTED", "WORKSPACE_UNTRUSTED");
-          }
-        }
-
-        saveMcpServersToFile(parsed.servers, p.scope, runtime.cwd);
-        await runtime.reloadMcpFromDisk();
-        sendOk(id, {
-          saved: Object.keys(parsed.servers),
-          secretWarnings: parsed.secretWarnings,
-          snapshot: buildSnapshot({ includeMessages: false, includeSessions: false }),
-        });
-        return;
-      }
-
-      case "delete_mcp": {
-        const p = validateRpcParams("delete_mcp", rawParams);
-        const deleted = deleteMcpServerFromFile(p.server, runtime.cwd, p.scope);
-        await runtime.mcp.removeServer(p.server);
-        await runtime.reloadExtensions();
-        sendOk(id, {
-          deleted,
-          snapshot: buildSnapshot({ includeMessages: false, includeSessions: false }),
-        });
-        return;
-      }
-
-      case "set_mcp_enabled": {
-        const p = validateRpcParams("set_mcp_enabled", rawParams);
-        const scope = resolveSettingsScope(p.scope);
-        updateSettingsFile(scope, runtime.cwd, (cur) => ({
-          ...cur,
-          mcpServers: {
-            ...(cur.mcpServers ?? {}),
-            [p.server]: {
-              ...(cur.mcpServers?.[p.server] ?? {}),
-              enabled: p.enabled,
-            },
-          },
-        }));
-        runtime.mcp.updateServerConfig(p.server, { enabled: p.enabled });
-        if (p.enabled) {
-          await runtime.mcp.connectServer(p.server);
-        } else {
-          await runtime.mcp.disconnectServer(p.server);
-        }
-        sendOk(id, {
-          snapshot: buildSnapshot({ includeMessages: false, includeSessions: false }),
-        });
-        return;
-      }
-
-      case "set_mcp_tool_enabled": {
-        const p = validateRpcParams("set_mcp_tool_enabled", rawParams);
-        const existing = runtime.mcp.getServerStates().find((s) => s.name === p.server);
-        if (!existing) {
-          throw new RpcError("NOT_FOUND", `Unknown MCP server "${p.server}"`);
-        }
-        const nextDisabled = new Set(existing.config.disabledTools ?? []);
-        if (p.enabled) {
-          nextDisabled.delete(p.tool);
-        } else {
-          nextDisabled.add(p.tool);
-        }
-        const disabledList = Array.from(nextDisabled).sort();
-        const scope = resolveSettingsScope(p.scope);
-        updateSettingsFile(scope, runtime.cwd, (cur) => ({
-          ...cur,
-          mcpServers: {
-            ...(cur.mcpServers ?? {}),
-            [p.server]: {
-              ...(cur.mcpServers?.[p.server] ?? {}),
-              disabledTools: disabledList,
-            },
-          },
-        }));
-        runtime.mcp.updateServerConfig(p.server, { disabledTools: disabledList });
-        sendOk(id, {
-          snapshot: buildSnapshot({ includeMessages: false, includeSessions: false }),
-        });
-        return;
-      }
-
       case "set_yolo": {
         const p = validateRpcParams("set_yolo", rawParams);
         runtime.setYolo(p.enabled);
@@ -638,9 +507,29 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
         return;
       }
 
+      case "browser_result": {
+        const p = validateRpcParams("browser_result", rawParams);
+        const resolver = pendingBrowserCalls.get(p.requestId);
+        if (resolver) {
+          resolver({
+            ok: p.ok,
+            url: p.url,
+            title: p.title,
+            text: p.text,
+            elements: p.elements as BrowserCommandResult["elements"],
+            screenshotPath: p.screenshotPath,
+            note: p.note,
+            error: p.error,
+          });
+        }
+        sendOk(id, { acknowledged: Boolean(resolver) });
+        return;
+      }
+
       case "abort": {
         validateRpcParams("abort", rawParams);
         resolvePendingPermissions("Turn aborted by user");
+        resolvePendingBrowserCalls("Turn aborted by user");
         runtime.abort();
         sendOk(id, { aborted: true });
         return;
@@ -648,7 +537,10 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
 
       case "switch_session": {
         const p = validateRpcParams("switch_session", rawParams);
-        runtime.switchSession(p.sessionId);
+        runtime.switchSession(
+          p.sessionId,
+          p.overrideModel ? { overrideModel: p.overrideModel } : undefined
+        );
         sendOk(id, buildSnapshot({ includeMessages: true, includeSessions: true }));
         return;
       }
@@ -663,48 +555,12 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
         return;
       }
 
-      case "list_models": {
-        const p = validateRpcParams("list_models", rawParams);
-        const models = await runtime.router.discoverModels(p.live);
-        sendOk(id, { models });
-        return;
-      }
-
-      case "reload_mcp": {
-        const p = validateRpcParams("reload_mcp", rawParams);
-        const servers = await runtime.mcp.reload(p.server);
+      case "trust_workspace": {
+        validateRpcParams("trust_workspace", rawParams);
+        const canonical = await runtime.trustCurrentWorkspace();
         sendOk(id, {
-          servers: servers.map(serializeMcpServer),
-          snapshot: buildSnapshot({ includeMessages: false, includeSessions: false }),
-        });
-        return;
-      }
-
-      case "toggle_mcp": {
-        const p = validateRpcParams("toggle_mcp", rawParams);
-        const existing = runtime.mcp.getServerStates().find((s) => s.name === p.server);
-        const shouldConnect =
-          typeof p.enabled === "boolean" ? p.enabled : existing?.status !== "connected";
-        const scope = resolveSettingsScope(p.scope);
-        updateSettingsFile(scope, runtime.cwd, (cur) => ({
-          ...cur,
-          mcpServers: {
-            ...(cur.mcpServers ?? {}),
-            [p.server]: {
-              ...(cur.mcpServers?.[p.server] ?? {}),
-              enabled: shouldConnect,
-            },
-          },
-        }));
-        runtime.mcp.updateServerConfig(p.server, { enabled: shouldConnect });
-        if (shouldConnect) {
-          await runtime.mcp.connectServer(p.server);
-        } else {
-          await runtime.mcp.disconnectServer(p.server);
-        }
-        const servers = runtime.mcp.getServerStates();
-        sendOk(id, {
-          servers: servers.map(serializeMcpServer),
+          trusted: true,
+          path: canonical,
           snapshot: buildSnapshot({ includeMessages: false, includeSessions: false }),
         });
         return;
@@ -719,7 +575,9 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       case "shutdown": {
         validateRpcParams("shutdown", rawParams);
         shuttingDown = true;
+        cancelOAuthFlow();
         resolvePendingPermissions("RPC server shutting down");
+        resolvePendingBrowserCalls("RPC server shutting down");
         sendOk(id, { ok: true });
         rl.close();
         return;
@@ -728,7 +586,6 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
   };
 
   try {
-    // Notify GUI that RPC bridge is ready (full initial snapshot including messages & sessions)
     emitEvent("ready", buildSnapshot({ includeMessages: true, includeSessions: true }));
 
     for await (const line of rl) {
@@ -799,7 +656,6 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       }
     }
 
-    // Drain brief in-flight responses before final teardown
     if (inFlightRequests.size > 0) {
       await Promise.race([
         Promise.allSettled(Array.from(inFlightRequests)),
@@ -807,7 +663,9 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       ]);
     }
   } finally {
+    cancelOAuthFlow();
     resolvePendingPermissions("RPC client disconnected");
+    resolvePendingBrowserCalls("RPC client disconnected");
     console.log = origConsoleLog;
     console.info = origConsoleInfo;
     console.debug = origConsoleDebug;

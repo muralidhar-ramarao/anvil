@@ -8,6 +8,7 @@ enum McpSheetTab {
 struct McpSheetView: View {
     @ObservedObject var client: AnvilClient
     @Environment(\.dismiss) private var dismiss
+    private let isEmbedded: Bool
 
     @State private var mode: McpSheetTab
     @State private var searchQuery: String = ""
@@ -35,8 +36,9 @@ struct McpSheetView: View {
     @State private var editorError: String? = nil
     @State private var showTrustConfirmAlert: Bool = false
 
-    init(client: AnvilClient, startInEditor: Bool = false) {
+    init(client: AnvilClient, startInEditor: Bool = false, isEmbedded: Bool = false) {
         self.client = client
+        self.isEmbedded = isEmbedded
         self._mode = State(initialValue: startInEditor ? .editor : .list)
     }
 
@@ -50,7 +52,14 @@ struct McpSheetView: View {
                 jsonEditorView
             }
         }
-        .frame(width: 780, height: 630)
+        .frame(
+            minWidth: isEmbedded ? 560 : 780,
+            idealWidth: isEmbedded ? nil : 780,
+            maxWidth: isEmbedded ? .infinity : 780,
+            minHeight: isEmbedded ? 460 : 630,
+            idealHeight: isEmbedded ? nil : 630,
+            maxHeight: isEmbedded ? .infinity : 630
+        )
         .alert("Trust This Workspace?", isPresented: $showTrustConfirmAlert) {
             Button("Cancel", role: .cancel) {}
             Button("Trust & Save") {
@@ -102,11 +111,13 @@ struct McpSheetView: View {
                 .disabled(!client.isConnected)
             }
 
-            Button("Done") {
-                dismiss()
+            if !isEmbedded {
+                Button("Done") {
+                    dismiss()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

@@ -20,13 +20,118 @@ const EXTENSION_FILE_RE = /\.(ts|mts|js|mjs)$/;
 export interface LoadedExtensionInfo {
   filePath: string;
   name: string;
-  status: "loaded" | "error";
+  scope: "global" | "project" | "config";
+  enabled: boolean;
+  status: "loaded" | "disabled" | "blocked" | "error";
   error?: string;
   tools: string[];
   commands: string[];
   providers: string[];
   agents: string[];
   hooks: HookEventName[];
+}
+
+export function getExtensionsDir(scope: "global" | "project", cwd: string): string {
+  return scope === "project"
+    ? path.join(path.resolve(cwd), ".anvil", "extensions")
+    : path.join(getGlobalConfigDir(), "extensions");
+}
+
+export function scaffoldPluginTemplate(
+  rawName: string,
+  scope: "global" | "project",
+  cwd: string
+): string {
+  const slug = rawName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  if (!slug) throw new Error("Plugin name is required");
+  const baseDir = getExtensionsDir(scope, cwd);
+  const pluginDir = path.join(baseDir, slug);
+  fs.mkdirSync(pluginDir, { recursive: true, mode: 0o755 });
+  const entryPath = path.join(pluginDir, "index.ts");
+  if (!fs.existsSync(entryPath)) {
+    fs.writeFileSync(
+      entryPath,
+      `import type { ExtensionAPI } from "anvil-code/sdk";
+
+export default function activate(api: ExtensionAPI) {
+  api.registerCommand({
+    name: "${slug}",
+    description: "Run the ${slug} plugin command",
+    execute: () => "Hello from ${slug} plugin!",
+  });
+}
+`,
+      "utf8"
+    );
+  }
+  return entryPath;
+}
+
+export function installPluginFromPath(
+  sourcePath: string,
+  scope: "global" | "project",
+  cwd: string
+): string {
+  const resolvedSource = path.resolve(sourcePath);
+  if (!fs.existsSync(resolvedSource)) {
+    throw new Error(`Plugin source does not exist: ${sourcePath}`);
+  }
+  const stat = fs.statSync(resolvedSource);
+  const baseDir = getExtensionsDir(scope, cwd);
+  fs.mkdirSync(baseDir, { recursive: true, mode: 0o755 });
+
+  if (stat.isFile()) {
+    if (!EXTENSION_FILE_RE.test(resolvedSource)) {
+      throw new Error("Plugin file must end in .ts, .mts, .js, or .mjs");
+    }
+    const dest = path.join(baseDir, path.basename(resolvedSource));
+    fs.copyFileSync(resolvedSource, dest);
+    return dest;
+  }
+
+  if (stat.isDirectory()) {
+    const hasEntry = ["index.ts", "index.js", "index.mts", "index.mjs"].some((f) =>
+      fs.existsSync(path.join(resolvedSource, f))
+    );
+    if (!hasEntry) {
+      throw new Error("Plugin directory must contain an index.ts or index.js entry file");
+    }
+    const destDir = path.join(baseDir, path.basename(resolvedSource));
+    fs.cpSync(resolvedSource, destDir, { recursive: true, force: true });
+    for (const f of ["index.ts", "index.js", "index.mts", "index.mjs"]) {
+      const candidate = path.join(destDir, f);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    return destDir;
+  }
+
+  throw new Error("Unsupported plugin source path");
+}
+
+export function deletePluginFromDisk(targetPath: string, cwd: string): boolean {
+  const resolved = path.resolve(targetPath);
+  const allowedRoots = [
+    path.resolve(getExtensionsDir("global", cwd)),
+    path.resolve(getExtensionsDir("project", cwd)),
+  ];
+  const insideRoot = allowedRoots.find(
+    (root) => resolved.startsWith(`${root}${path.sep}`) && resolved !== root
+  );
+  if (!insideRoot) {
+    throw new Error("Refusing to delete plugin outside Anvil extensions directory");
+  }
+  // If file is <root>/<pluginDir>/index.ts, remove the plugin directory
+  const rel = path.relative(insideRoot, resolved);
+  const topSegment = rel.split(path.sep)[0];
+  const deleteTarget = path.join(insideRoot, topSegment);
+  if (!fs.existsSync(deleteTarget)) return false;
+  fs.rmSync(deleteTarget, { recursive: true, force: true });
+  return true;
 }
 
 export class ExtensionHost {
@@ -36,6 +141,7 @@ export class ExtensionHost {
   private agents: AgentProfile[] = [];
   private hooks = new Map<HookEventName, Array<HookHandler<HookEventName>>>();
   private loaded: LoadedExtensionInfo[] = [];
+  private blockedProject: LoadedExtensionInfo[] = [];
   private logger: (msg: string, level?: "info" | "warn" | "error") => void;
 
   private workspaceTrusted = false;
@@ -66,26 +172,62 @@ export class ExtensionHost {
       .some((e) => !e.startsWith(".") && !e.startsWith("_") && EXTENSION_FILE_RE.test(e));
   }
 
-  discoverExtensionPaths(): string[] {
-    const dirs = [path.join(getGlobalConfigDir(), "extensions")];
-    if (this.workspaceTrusted) {
-      dirs.push(path.join(this.cwd, ".anvil", "extensions"));
-    }
-    const discovered: string[] = [];
+  private discoverEntries(): Array<{
+    filePath: string;
+    name: string;
+    scope: "global" | "project" | "config";
+    blocked: boolean;
+  }> {
+    const dirs: Array<{ dir: string; scope: "global" | "project"; blocked: boolean }> = [
+      { dir: path.join(getGlobalConfigDir(), "extensions"), scope: "global", blocked: false },
+      {
+        dir: path.join(this.cwd, ".anvil", "extensions"),
+        scope: "project",
+        blocked: !this.workspaceTrusted,
+      },
+    ];
+    const entries: Array<{
+      filePath: string;
+      name: string;
+      scope: "global" | "project" | "config";
+      blocked: boolean;
+    }> = [];
+    const seen = new Set<string>();
 
-    for (const dir of dirs) {
+    for (const { dir, scope, blocked } of dirs) {
       if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
       for (const entry of fs.readdirSync(dir).sort()) {
         if (entry.startsWith("_") || entry.startsWith(".")) continue;
         const full = path.join(dir, entry);
-        const stat = fs.statSync(full);
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(full);
+        } catch {
+          continue;
+        }
         if (stat.isFile() && EXTENSION_FILE_RE.test(entry)) {
-          discovered.push(full);
+          if (!seen.has(full)) {
+            seen.add(full);
+            entries.push({
+              filePath: full,
+              name: path.basename(full, path.extname(full)),
+              scope,
+              blocked,
+            });
+          }
         } else if (stat.isDirectory()) {
           for (const indexName of ["index.ts", "index.js", "index.mts", "index.mjs"]) {
             const idx = path.join(full, indexName);
             if (fs.existsSync(idx)) {
-              discovered.push(idx);
+              if (!seen.has(idx)) {
+                seen.add(idx);
+                entries.push({
+                  filePath: idx,
+                  name: entry,
+                  scope,
+                  blocked,
+                });
+              }
               break;
             }
           }
@@ -95,12 +237,24 @@ export class ExtensionHost {
 
     for (const configured of this.config.extensions) {
       const resolved = path.resolve(this.cwd, configured);
-      if (fs.existsSync(resolved)) {
-        discovered.push(resolved);
+      if (fs.existsSync(resolved) && !seen.has(resolved)) {
+        seen.add(resolved);
+        entries.push({
+          filePath: resolved,
+          name: path.basename(resolved, path.extname(resolved)),
+          scope: "config",
+          blocked: false,
+        });
       }
     }
 
-    return [...new Set(discovered)];
+    return entries;
+  }
+
+  discoverExtensionPaths(): string[] {
+    return this.discoverEntries()
+      .filter((e) => !e.blocked)
+      .map((e) => e.filePath);
   }
 
   async loadAll(): Promise<LoadedExtensionInfo[]> {
@@ -110,25 +264,41 @@ export class ExtensionHost {
     this.agents = [];
     this.hooks.clear();
     this.loaded = [];
+    this.blockedProject = [];
 
-    const paths = this.discoverExtensionPaths();
+    const disabledSet = new Set(this.config.disabledExtensions ?? []);
+    const entries = this.discoverEntries();
     // Use moduleCache: false so /reload picks up edits cleanly!
     const jiti = createJiti(import.meta.url, {
       moduleCache: false,
       interopDefault: true,
     });
 
-    for (const filePath of paths) {
+    for (const entry of entries) {
+      const { filePath, name, scope, blocked } = entry;
+      const isDisabled = disabledSet.has(name) || disabledSet.has(filePath);
       const info: LoadedExtensionInfo = {
         filePath,
-        name: path.basename(filePath, path.extname(filePath)),
-        status: "loaded",
+        name,
+        scope,
+        enabled: !isDisabled,
+        status: blocked ? "blocked" : isDisabled ? "disabled" : "loaded",
+        error: blocked ? "Workspace is not trusted. Trust workspace to load project plugins." : undefined,
         tools: [],
         commands: [],
         providers: [],
         agents: [],
         hooks: [],
       };
+
+      if (blocked) {
+        this.blockedProject.push(info);
+        continue;
+      }
+      if (isDisabled) {
+        this.loaded.push(info);
+        continue;
+      }
 
       const api: ExtensionAPI = {
         cwd: this.cwd,
@@ -203,6 +373,10 @@ export class ExtensionHost {
 
   getLoadedExtensions(): LoadedExtensionInfo[] {
     return this.loaded;
+  }
+
+  getAllDiscoveredExtensions(): LoadedExtensionInfo[] {
+    return [...this.loaded, ...this.blockedProject];
   }
 
   getTools(): ToolDefinition[] {

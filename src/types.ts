@@ -16,6 +16,7 @@ export interface ToolUsePart {
   id: string;
   name: string;
   input: Record<string, unknown>;
+  thoughtSignature?: string;
 }
 
 export interface ToolResultPart {
@@ -117,7 +118,38 @@ export interface ModelCallParams {
   signal?: AbortSignal;
 }
 
+export interface TurnLatencyMetrics {
+  model: string;
+  effort: EffortLevel;
+  preflightMs: number;
+  httpHeadersMs?: number;
+  ttftMs?: number;
+  firstTextMs?: number;
+  thinkingMs: number;
+  streamMs: number;
+  toolMs: number;
+  totalMs: number;
+  steps: number;
+  outputTokens: number;
+  tokensPerSec: number;
+  timestamp: number;
+}
+
+export interface LatencySummary {
+  count: number;
+  last?: TurnLatencyMetrics;
+  avgTtftMs: number;
+  p50TtftMs: number;
+  p95TtftMs: number;
+  avgHttpHeadersMs: number;
+  avgPreflightMs: number;
+  avgTotalMs: number;
+  p95TotalMs: number;
+  recent: TurnLatencyMetrics[];
+}
+
 export type StreamEvent =
+  | { type: "http_connected"; httpHeadersMs: number }
   | { type: "text_delta"; text: string }
   | { type: "thinking_delta"; thinking: string; signature?: string }
   | { type: "tool_call_start"; id: string; name: string }
@@ -127,6 +159,7 @@ export type StreamEvent =
       id: string;
       name: string;
       input: Record<string, unknown>;
+      thoughtSignature?: string;
     }
   | { type: "usage"; usage: TokenUsage }
   | { type: "done"; stopReason?: string }
@@ -177,6 +210,49 @@ export interface TodoItem {
   priority?: "low" | "medium" | "high";
 }
 
+export interface BrowserCommandPayload {
+  action:
+    | "open"
+    | "snapshot"
+    | "click"
+    | "type"
+    | "scroll"
+    | "wait"
+    | "screenshot"
+    | "back"
+    | "forward"
+    | "reload"
+    | "get_url";
+  url?: string;
+  ref?: string;
+  selector?: string;
+  text?: string;
+  submit?: boolean;
+  direction?: "up" | "down" | "top" | "bottom";
+  amount?: number;
+  ms?: number;
+}
+
+export interface BrowserCommandResult {
+  ok: boolean;
+  url?: string;
+  title?: string;
+  text?: string;
+  elements?: Array<{
+    ref: string;
+    tag: string;
+    role?: string;
+    text?: string;
+    href?: string;
+    inputType?: string;
+    placeholder?: string;
+    value?: string;
+  }>;
+  screenshotPath?: string;
+  note?: string;
+  error?: string;
+}
+
 export interface ToolContext {
   cwd: string;
   sessionId: string;
@@ -195,6 +271,8 @@ export interface ToolContext {
   readMcpResource?: (server: string, uri: string) => Promise<string>;
   searchSessionRecall?: (query: string, topK?: number) => Promise<string>;
   searchDeferredTools?: (query: string) => Promise<string>;
+  loadSkill?: (name: string) => Promise<string>;
+  runBrowserAction?: (cmd: BrowserCommandPayload) => Promise<BrowserCommandResult>;
 }
 
 export interface ToolResult {
@@ -325,12 +403,14 @@ export interface SessionNode {
   id: string;
   parentId: string | null;
   timestamp: number;
-  type: "message" | "compaction" | "checkpoint" | "metadata" | "branch_label";
+  type: "message" | "compaction" | "checkpoint" | "metadata" | "branch_label" | "model_change";
   message?: Message;
   summary?: string;
   compactedUpToId?: string;
   snapshots?: FileSnapshot[];
   label?: string;
+  model?: string;
+  previousModel?: string;
   metadata?: Record<string, unknown>;
 }
 
@@ -343,8 +423,49 @@ export interface SessionSummary {
   messageCount: number;
   headId: string | null;
   model?: string;
+  originalModel?: string;
   agent?: string;
   filePath: string;
+}
+
+export type ProviderAuthMethod =
+  | "oauth_pkce"
+  | "oauth_device"
+  | "api_key"
+  | "env"
+  | "local"
+  | "none";
+
+export interface ProviderAuthStatus {
+  providerId: string;
+  name: string;
+  api: ProviderApiKind;
+  baseUrl?: string;
+  defaultModel?: string;
+  apiKeyEnv?: string;
+  isLocal: boolean;
+  isBuiltin: boolean;
+  enabled: boolean;
+  connected: boolean;
+  authMethod: ProviderAuthMethod;
+  supportedAuth: "oauth_pkce" | "oauth_device" | "api_key" | "local";
+  consoleUrl?: string;
+  maskedKey?: string;
+  accountLabel?: string;
+  expiresAt?: number;
+  oauthClientIdConfigured?: boolean;
+}
+
+export interface SkillProfile {
+  name: string;
+  slug: string;
+  description: string;
+  instructions: string;
+  tags: string[];
+  version?: string;
+  source: "global" | "project";
+  filePath: string;
+  enabled: boolean;
 }
 
 export interface SlashCommandContext {
@@ -445,6 +566,8 @@ export interface AnvilConfig {
   mcpServers: Record<string, McpServerConfig>;
   permissions: PermissionRule[];
   extensions: string[];
+  disabledExtensions?: string[];
   agents: Record<string, Partial<AgentProfile>>;
+  skills?: Record<string, { enabled?: boolean }>;
   instructions: string[]; // extra system instruction files/strings
 }

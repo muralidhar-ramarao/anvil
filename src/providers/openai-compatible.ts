@@ -7,6 +7,7 @@ import type {
   StreamEvent,
   TokenUsage,
 } from "../types.js";
+import { isLocalProvider } from "./auth-store.js";
 import { isRetryableStatus, parseSSEStream, resolveApiKey } from "./sse.js";
 
 function toOpenAIMessages(
@@ -165,6 +166,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
       ...(params.headers ?? {}),
     };
 
+    const fetchStartedAt = Date.now();
     let response: Response;
     try {
       response = await fetch(url, {
@@ -182,6 +184,8 @@ export class OpenAICompatibleProvider implements ModelProvider {
       return;
     }
 
+    const httpHeadersMs = Date.now() - fetchStartedAt;
+
     if (!response.ok || !response.body) {
       const errText = await response.text().catch(() => response.statusText);
       yield {
@@ -192,6 +196,8 @@ export class OpenAICompatibleProvider implements ModelProvider {
       };
       return;
     }
+
+    yield { type: "http_connected", httpHeadersMs };
 
     const toolCalls = new Map<
       number,
@@ -352,26 +358,58 @@ export class OpenAICompatibleProvider implements ModelProvider {
       }
     }
 
+    // Do not query unauthenticated cloud endpoints (e.g. OpenRouter's public catalog when not signed in)
+    const local = isLocalProvider(config);
+    if (!local && !apiKey) {
+      return [];
+    }
+
     try {
       const res = await fetch(`${baseUrl}/models`, {
         headers: {
           ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
           ...(config.headers ?? {}),
         },
-        signal: AbortSignal.timeout(3500),
+        signal: AbortSignal.timeout(local ? 1800 : 4500),
       });
       if (!res.ok) return [];
       const json = (await res.json()) as {
         data?: Array<{ id: string; context_length?: number; name?: string }>;
       };
-      return (json.data ?? []).slice(0, 60).map((m) => ({
-        id: m.id,
-        provider: config.id,
-        name: m.name ?? m.id,
-        contextWindow: m.context_length ?? 128_000,
-        maxOutputTokens: 16_384,
-        supportsTools: true,
-      }));
+      const filtered = (json.data ?? []).filter((m) => {
+        const lower = m.id.toLowerCase();
+        if (config.id === "openai") {
+          if (
+            lower.includes("embedding") ||
+            lower.includes("whisper") ||
+            lower.includes("tts") ||
+            lower.includes("dall-e") ||
+            lower.includes("moderation") ||
+            lower.includes("babbage") ||
+            lower.includes("davinci") ||
+            lower.includes("realtime") ||
+            lower.includes("transcribe") ||
+            lower.includes("sora") ||
+            lower.includes("image") ||
+            lower.includes("audio")
+          ) {
+            return false;
+          }
+        }
+        return true;
+      });
+      return filtered
+        .sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true }))
+        .slice(0, 80)
+        .map((m) => ({
+          id: m.id,
+          provider: config.id,
+          name: m.name ?? m.id,
+          contextWindow: m.context_length ?? 128_000,
+          maxOutputTokens: 16_384,
+          supportsTools: true,
+          supportsThinking: /\b(o1|o3|o4|reasoner|r1|thinking)\b/i.test(m.id),
+        }));
     } catch {
       return [];
     }
