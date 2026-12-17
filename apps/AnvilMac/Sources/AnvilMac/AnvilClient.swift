@@ -60,6 +60,7 @@ final class AnvilClient: ObservableObject {
         SlashCommandItem(name: "new", usage: "/new", description: "Start a fresh session", source: "builtin"),
     ]
     @Published var sessions: [SessionItem] = []
+    @Published var runningSessionIds: Set<String> = []
     @Published var discoveredModels: [DiscoveredModel] = []
     @Published var contextStats: ContextStats = ContextStats()
     @Published var usageStats: UsageStats = UsageStats()
@@ -618,6 +619,9 @@ final class AnvilClient: ObservableObject {
             timestamp: Date()
         ))
         isBusy = true
+        if !sessionId.isEmpty {
+            runningSessionIds.insert(sessionId)
+        }
         streamState.beginTurn()
 
         var rpcAttachments: [[String: Any]] = []
@@ -1560,6 +1564,7 @@ final class AnvilClient: ObservableObject {
         case "turn_end":
             let wasAborted = (data["aborted"] as? Bool) ?? false
             isBusy = false
+            runningSessionIds.remove(sessionId)
             if let rawLat = data["latency"],
                let decodedLat = WireDecoder.decode(TurnLatencyDTO.self, from: rawLat) {
                 var updated = latencySummary
@@ -1630,6 +1635,15 @@ final class AnvilClient: ObservableObject {
             if let rawTodos = data["todos"],
                let decoded = WireDecoder.decode([TodoItemDTO].self, from: rawTodos) {
                 taskSteps = decoded.map { $0.toDomain() }
+            }
+
+        case "sessions_updated":
+            if let rawRunning = data["runningSessionIds"] as? [String] {
+                runningSessionIds = Set(rawRunning)
+            }
+            if let rawSessions = data["sessions"],
+               let decoded = WireDecoder.decode([SessionDTO].self, from: rawSessions) {
+                sessions = decoded.map { $0.toDomain() }
             }
 
         case "log":
@@ -1770,6 +1784,10 @@ final class AnvilClient: ObservableObject {
         if let rawTodos = snap["todos"],
            let decoded = WireDecoder.decode([TodoItemDTO].self, from: rawTodos) {
             taskSteps = decoded.map { $0.toDomain() }
+        }
+
+        if let rawRunning = snap["runningSessionIds"] as? [String] {
+            runningSessionIds = Set(rawRunning)
         }
 
         if let rawSessions = snap["sessions"],

@@ -115,6 +115,7 @@ export interface RuntimeEventMap {
   };
   "todos_updated": { todos: TodoItem[] };
   "mcp_updated": { servers: McpServerState[] };
+  "sessions_updated": { runningSessionIds: string[] };
   "state_changed": {
     mode: ExecutionMode;
     model: string;
@@ -158,6 +159,7 @@ export class AnvilRuntime extends EventEmitter {
   ) => Promise<BrowserCommandResult>;
   private activeAbortController: AbortController | null = null;
   private isRunning = false;
+  private runningSessionIds = new Set<string>();
   private readonly options: RuntimeOptions;
   private gitBranch: string | null = null;
 
@@ -481,6 +483,16 @@ export class AnvilRuntime extends EventEmitter {
     return this.isRunning;
   }
 
+  getRunningSessionIds(): string[] {
+    return Array.from(this.runningSessionIds);
+  }
+
+  private emitSessionsUpdated(): void {
+    this.emit("sessions_updated", {
+      runningSessionIds: this.getRunningSessionIds(),
+    });
+  }
+
   abort(): void {
     if (this.activeAbortController) {
       this.activeAbortController.abort();
@@ -526,9 +538,11 @@ export class AnvilRuntime extends EventEmitter {
     const deleted = SessionStore.deleteSession(this.cwd, sessionId);
     if (deleted && this.session.id === sessionId) {
       const remaining = SessionStore.listSessions(this.cwd);
-      this.switchSession(remaining[0]?.id);
+      const nextTop = remaining.find((s) => !s.isSubagent && !s.parentSessionId) ?? remaining[0];
+      this.switchSession(nextTop?.id);
       return deleted;
     }
+    this.emitSessionsUpdated();
     this.emitStateChanged();
     return deleted;
   }
@@ -627,6 +641,9 @@ export class AnvilRuntime extends EventEmitter {
     }
 
     this.isRunning = true;
+    const activeTurnSessionId = this.session.id;
+    this.runningSessionIds.add(activeTurnSessionId);
+    this.emitSessionsUpdated();
     const abortController = new AbortController();
     this.activeAbortController = abortController;
 
@@ -917,9 +934,176 @@ export class AnvilRuntime extends EventEmitter {
           break;
         }
 
-        // Execute tool calls
+        // Execute tool calls (run multiple subagent calls concurrently so child sub-sessions appear & execute in parallel!)
         const toolResultParts: ContentPart[] = [];
-        for (const tc of toolCalls) {
+
+        const runParallelSubagents =
+          toolCalls.length > 1 && toolCalls.every((tc) => tc.name === "subagent");
+
+        if (runParallelSubagents) {
+          const prepared: Array<{
+            tc: ToolUsePart;
+            target: string;
+            input: Record<string, unknown>;
+            tool: ReturnType<ToolRegistry["get"]>;
+            blockedResult?: ToolResult;
+            denied?: boolean;
+          }> = [];
+
+          for (const tc of toolCalls) {
+            if (abortController.signal.aborted) break;
+            const tool = this.tools.get(tc.name);
+            const target = tool?.getTarget
+              ? tool.getTarget(tc.input)
+              : JSON.stringify(tc.input).slice(0, 120);
+            if (!tool) {
+              prepared.push({
+                tc,
+                target,
+                input: tc.input,
+                tool: undefined,
+                blockedResult: { output: `Unknown tool "${tc.name}".`, isError: true },
+              });
+              continue;
+            }
+            const beforeTool = await this.extensions.runHook("tool:before", {
+              toolName: tc.name,
+              input: { ...tc.input },
+            });
+            if (beforeTool.block) {
+              prepared.push({
+                tc,
+                target,
+                input: beforeTool.input,
+                tool,
+                blockedResult: {
+                  output: `Blocked by extension: ${beforeTool.blockReason || "No reason provided"}`,
+                  isError: true,
+                },
+                denied: true,
+              });
+              continue;
+            }
+            const permReq = {
+              tool: tc.name,
+              target,
+              input: beforeTool.input,
+              description: `${tc.name}(${target})`,
+            };
+            const permHook = await this.extensions.runHook("permission:check", {
+              request: permReq,
+            });
+            const decision =
+              permHook.decision ??
+              (await this.permissions.check(
+                permReq,
+                currentAgent,
+                this.prompter,
+                Boolean(beforeTool.autoApprove)
+              ));
+            if (!decision.allowed) {
+              prepared.push({
+                tc,
+                target,
+                input: beforeTool.input,
+                tool,
+                blockedResult: {
+                  output: `Permission denied: ${decision.feedback || "User declined tool execution"}`,
+                  isError: true,
+                },
+                denied: true,
+              });
+              continue;
+            }
+            prepared.push({ tc, target, input: beforeTool.input, tool });
+          }
+
+          const parallelOutputs = await Promise.all(
+            prepared.map(async (item) => {
+              if (item.blockedResult || !item.tool) {
+                const res = item.blockedResult ?? { output: "Unknown tool", isError: true };
+                this.emit("tool_end", {
+                  id: item.tc.id,
+                  name: item.tc.name,
+                  input: item.input,
+                  target: item.target,
+                  result: res,
+                  durationMs: 0,
+                  ...(item.denied ? { denied: true } : {}),
+                });
+                return { tc: item.tc, result: res, durationMs: 0 };
+              }
+
+              this.emit("tool_start", {
+                id: item.tc.id,
+                name: item.tc.name,
+                input: item.input,
+                target: item.target,
+              });
+              const startTime = Date.now();
+              let rawResult: ToolResult;
+              try {
+                rawResult = await item.tool.execute(item.input, {
+                  cwd: this.cwd,
+                  sessionId: this.session.id,
+                  agentName: currentAgent.name,
+                  signal: abortController.signal,
+                  onProgress: (chunk) => {
+                    this.emit("tool_progress", { id: item.tc.id, chunk });
+                  },
+                  recordSnapshot: (snap) => {
+                    turnSnapshots.push(snap);
+                  },
+                  getTodos: () => this.session.getTodos(),
+                  setTodos: (todos) => {
+                    this.session.setTodos(todos);
+                    this.emit("todos_updated", { todos });
+                  },
+                  runSubagent: (opts) => this.runSubagent(opts, abortController.signal),
+                  readMcpResource: (server, uri) => this.mcp.readResource(server, uri),
+                  runBrowserAction: this.browserHandler
+                    ? (cmd) => this.browserHandler!(cmd, abortController.signal)
+                    : undefined,
+                });
+              } catch (err) {
+                rawResult = {
+                  output: `Tool "${item.tc.name}" threw an error: ${err instanceof Error ? err.message : String(err)}`,
+                  isError: true,
+                };
+              }
+              const afterTool = await this.extensions.runHook("tool:after", {
+                toolName: item.tc.name,
+                input: item.input,
+                result: rawResult,
+              });
+              const durationMs = Date.now() - startTime;
+              this.emit("tool_end", {
+                id: item.tc.id,
+                name: item.tc.name,
+                input: item.input,
+                target: item.target,
+                result: afterTool.result,
+                durationMs,
+              });
+              return { tc: item.tc, result: afterTool.result, durationMs };
+            })
+          );
+
+          for (const out of parallelOutputs) {
+            totalToolMs += out.durationMs;
+            toolResultParts.push({
+              type: "tool_result",
+              toolUseId: out.tc.id,
+              toolName: out.tc.name,
+              content: out.result.output,
+              isError: out.result.isError,
+              diff: out.result.diff,
+              metadata: out.result.metadata,
+            });
+          }
+        }
+
+        for (const tc of runParallelSubagents ? [] : toolCalls) {
           if (abortController.signal.aborted) break;
 
           const sig = `${tc.name}:${JSON.stringify(tc.input)}`;
@@ -1222,13 +1406,15 @@ export class AnvilRuntime extends EventEmitter {
         aborted: abortController.signal.aborted,
       };
     } finally {
+      this.runningSessionIds.delete(activeTurnSessionId);
       this.isRunning = false;
       this.activeAbortController = null;
+      this.emitSessionsUpdated();
     }
   }
 
   /**
-   * Runs an isolated subagent loop (used by the built-in `subagent` tool).
+   * Runs an isolated subagent loop persisted as a real child sub-session of the active parent session.
    */
   async runSubagent(
     opts: { prompt: string; agent?: string; model?: string; maxTurns?: number },
@@ -1248,152 +1434,204 @@ export class AnvilRuntime extends EventEmitter {
     const controller = new AbortController();
     parentSignal?.addEventListener("abort", () => controller.abort(), { once: true });
 
-    const messages: Message[] = [
-      {
-        id: generateId("sub_u"),
-        role: "user",
-        content: [{ type: "text", text: opts.prompt }],
-        timestamp: Date.now(),
-      },
-    ];
+    const parentSessionId = this.session.id;
+    const promptSnippet = opts.prompt.trim().replace(/\s+/g, " ").slice(0, 56);
+    const subTitle = promptSnippet
+      ? `[${agent.name}] ${promptSnippet}`
+      : `[${agent.name}] Subagent Task`;
+
+    const subSession = new SessionStore(this.cwd, undefined, undefined, {
+      model: modelSpec,
+      agent: agent.name,
+      parentSessionId,
+      isSubagent: true,
+      title: subTitle,
+    });
+
+    this.runningSessionIds.add(subSession.id);
+    this.emitSessionsUpdated();
+
+    const userMsg: Message = {
+      id: generateId("sub_u"),
+      role: "user",
+      content: [{ type: "text", text: opts.prompt }],
+      timestamp: Date.now(),
+    };
+    subSession.addMessage(userMsg);
+    const messages: Message[] = [userMsg];
     const systemPrompt = this.buildSystemPrompt(agent);
     const toolSchemas = this.tools.toSchemas(agent);
     let finalOutput = "";
 
-    for (let step = 0; step < maxTurns; step++) {
-      if (controller.signal.aborted) break;
+    try {
+      for (let step = 0; step < maxTurns; step++) {
+        if (controller.signal.aborted) break;
 
-      let text = "";
-      const toolCalls: ToolUsePart[] = [];
+        let text = "";
+        let thinking = "";
+        let thinkingSignature: string | undefined;
+        let stepUsage: TokenUsage | undefined;
+        const toolCalls: ToolUsePart[] = [];
 
-      for await (const ev of this.router.streamWithFallback(modelSpec, {
-        systemPrompt,
-        messages,
-        tools: toolSchemas,
-        temperature: agent.temperature ?? this.config.temperature,
-        maxTokens: agent.maxTokens ?? 4096,
-        signal: controller.signal,
-      })) {
-        if (ev.type === "text_delta") text += ev.text;
-        else if (ev.type === "tool_call_end") {
-          toolCalls.push({
-            type: "tool_use",
-            id: ev.id,
-            name: ev.name,
-            input: ev.input,
-            ...(ev.thoughtSignature ? { thoughtSignature: ev.thoughtSignature } : {}),
-          });
-        } else if (ev.type === "error") {
-          return `Subagent error: ${ev.error.message}`;
-        }
-      }
-
-      if (text) finalOutput = text;
-      const parts: ContentPart[] = [];
-      if (text) parts.push({ type: "text", text });
-      parts.push(...toolCalls);
-      messages.push({
-        id: generateId("sub_a"),
-        role: "assistant",
-        content: parts,
-        timestamp: Date.now(),
-      });
-
-      if (toolCalls.length === 0) break;
-
-      const results: ContentPart[] = [];
-      for (const tc of toolCalls) {
-        const tool = this.tools.get(tc.name);
-        const target = tool?.getTarget ? tool.getTarget(tc.input) : "";
-        if (!tool) {
-          results.push({
-            type: "tool_result",
-            toolUseId: tc.id,
-            toolName: tc.name,
-            content: `Subagent tool "${tc.name}" not found.`,
-            isError: true,
-          });
-          continue;
-        }
-
-        // SECURITY: Run the full extension hook + interactive permission pipeline in subagents too!
-        const beforeTool = await this.extensions.runHook("tool:before", {
-          toolName: tc.name,
-          input: { ...tc.input },
-        });
-        if (beforeTool.block) {
-          results.push({
-            type: "tool_result",
-            toolUseId: tc.id,
-            toolName: tc.name,
-            content: `Blocked by extension: ${beforeTool.blockReason || "No reason provided"}`,
-            isError: true,
-          });
-          continue;
-        }
-
-        const permReq = {
-          tool: tc.name,
-          target,
-          input: beforeTool.input,
-          description: `[subagent:${agent.name}] ${tc.name}(${target})`,
-        };
-        const permHook = await this.extensions.runHook("permission:check", {
-          request: permReq,
-        });
-        const decision =
-          permHook.decision ??
-          (await this.permissions.check(
-            permReq,
-            agent,
-            this.prompter,
-            Boolean(beforeTool.autoApprove)
-          ));
-
-        if (!decision.allowed) {
-          results.push({
-            type: "tool_result",
-            toolUseId: tc.id,
-            toolName: tc.name,
-            content: `Subagent permission denied: ${decision.feedback || "Not allowed"}`,
-            isError: true,
-          });
-          continue;
-        }
-
-        const rawRes = await tool.execute(beforeTool.input, {
-          cwd: this.cwd,
-          sessionId: this.session.id,
-          agentName: agent.name,
+        for await (const ev of this.router.streamWithFallback(modelSpec, {
+          systemPrompt,
+          messages,
+          tools: toolSchemas,
+          temperature: agent.temperature ?? this.config.temperature,
+          maxTokens: agent.maxTokens ?? 4096,
           signal: controller.signal,
-          recordSnapshot: () => {},
-          getTodos: () => [],
-          setTodos: () => {},
-          readMcpResource: (s, u) => this.mcp.readResource(s, u),
-        });
-        const afterTool = await this.extensions.runHook("tool:after", {
-          toolName: tc.name,
-          input: beforeTool.input,
-          result: rawRes,
-        });
-        results.push({
-          type: "tool_result",
-          toolUseId: tc.id,
-          toolName: tc.name,
-          content: afterTool.result.output,
-          isError: afterTool.result.isError,
-        });
+        })) {
+          if (ev.type === "text_delta") text += ev.text;
+          else if (ev.type === "thinking_delta") {
+            if (ev.thinking) thinking += ev.thinking;
+            if (ev.signature) thinkingSignature = ev.signature;
+          } else if (ev.type === "usage") {
+            stepUsage = ev.usage;
+          } else if (ev.type === "tool_call_end") {
+            toolCalls.push({
+              type: "tool_use",
+              id: ev.id,
+              name: ev.name,
+              input: ev.input,
+              ...(ev.thoughtSignature ? { thoughtSignature: ev.thoughtSignature } : {}),
+            });
+          } else if (ev.type === "error") {
+            const errMsg = `Subagent error: ${ev.error.message}`;
+            subSession.addMessage({
+              id: generateId("sub_err"),
+              role: "assistant",
+              content: [{ type: "text", text: errMsg }],
+              timestamp: Date.now(),
+              model: modelSpec,
+            });
+            return errMsg;
+          }
+        }
+
+        if (text) finalOutput = text;
+        const parts: ContentPart[] = [];
+        if (thinking) {
+          parts.push({
+            type: "thinking",
+            thinking,
+            ...(thinkingSignature ? { signature: thinkingSignature } : {}),
+          });
+        }
+        if (text) parts.push({ type: "text", text });
+        parts.push(...toolCalls);
+        const assistantMsg: Message = {
+          id: generateId("sub_a"),
+          role: "assistant",
+          content: parts,
+          timestamp: Date.now(),
+          model: modelSpec,
+          usage: stepUsage,
+        };
+        messages.push(assistantMsg);
+        subSession.addMessage(assistantMsg);
+
+        if (toolCalls.length === 0) break;
+
+        const results: ContentPart[] = [];
+        for (const tc of toolCalls) {
+          const tool = this.tools.get(tc.name);
+          const target = tool?.getTarget ? tool.getTarget(tc.input) : "";
+          if (!tool) {
+            results.push({
+              type: "tool_result",
+              toolUseId: tc.id,
+              toolName: tc.name,
+              content: `Subagent tool "${tc.name}" not found.`,
+              isError: true,
+            });
+            continue;
+          }
+
+          // SECURITY: Run the full extension hook + interactive permission pipeline in subagents too!
+          const beforeTool = await this.extensions.runHook("tool:before", {
+            toolName: tc.name,
+            input: { ...tc.input },
+          });
+          if (beforeTool.block) {
+            results.push({
+              type: "tool_result",
+              toolUseId: tc.id,
+              toolName: tc.name,
+              content: `Blocked by extension: ${beforeTool.blockReason || "No reason provided"}`,
+              isError: true,
+            });
+            continue;
+          }
+
+          const permReq = {
+            tool: tc.name,
+            target,
+            input: beforeTool.input,
+            description: `[subagent:${agent.name}] ${tc.name}(${target})`,
+          };
+          const permHook = await this.extensions.runHook("permission:check", {
+            request: permReq,
+          });
+          const decision =
+            permHook.decision ??
+            (await this.permissions.check(
+              permReq,
+              agent,
+              this.prompter,
+              Boolean(beforeTool.autoApprove)
+            ));
+
+          if (!decision.allowed) {
+            results.push({
+              type: "tool_result",
+              toolUseId: tc.id,
+              toolName: tc.name,
+              content: `Subagent permission denied: ${decision.feedback || "Not allowed"}`,
+              isError: true,
+            });
+            continue;
+          }
+
+          const rawRes = await tool.execute(beforeTool.input, {
+            cwd: this.cwd,
+            sessionId: subSession.id,
+            agentName: agent.name,
+            signal: controller.signal,
+            recordSnapshot: () => {},
+            getTodos: () => [],
+            setTodos: () => {},
+            readMcpResource: (s, u) => this.mcp.readResource(s, u),
+          });
+          const afterTool = await this.extensions.runHook("tool:after", {
+            toolName: tc.name,
+            input: beforeTool.input,
+            result: rawRes,
+          });
+          results.push({
+            type: "tool_result",
+            toolUseId: tc.id,
+            toolName: tc.name,
+            content: afterTool.result.output,
+            isError: afterTool.result.isError,
+            diff: afterTool.result.diff,
+          });
+        }
+
+        const toolMsg: Message = {
+          id: generateId("sub_t"),
+          role: "tool",
+          content: results,
+          timestamp: Date.now(),
+        };
+        messages.push(toolMsg);
+        subSession.addMessage(toolMsg);
       }
 
-      messages.push({
-        id: generateId("sub_t"),
-        role: "tool",
-        content: results,
-        timestamp: Date.now(),
-      });
+      return finalOutput || "(Subagent returned no output)";
+    } finally {
+      this.runningSessionIds.delete(subSession.id);
+      this.emitSessionsUpdated();
     }
-
-    return finalOutput || "(Subagent returned no output)";
   }
 
   async compact(focus?: string): Promise<string> {

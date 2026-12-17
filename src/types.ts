@@ -425,6 +425,9 @@ export interface SessionSummary {
   model?: string;
   originalModel?: string;
   agent?: string;
+  parentSessionId?: string;
+  isSubagent?: boolean;
+  isRunning?: boolean;
   filePath: string;
 }
 

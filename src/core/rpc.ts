@@ -204,6 +204,23 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
     });
   });
 
+  const listAnnotatedSessions = (limit = 100) => {
+    const runningSet = new Set(runtime.getRunningSessionIds());
+    return SessionStore.listSessions(runtime.cwd)
+      .slice(0, limit)
+      .map((s) => ({
+        ...s,
+        isRunning: runningSet.has(s.id),
+      }));
+  };
+
+  runtime.on("sessions_updated", (data: { runningSessionIds: string[] }) => {
+    emitEvent("sessions_updated", {
+      runningSessionIds: data.runningSessionIds ?? runtime.getRunningSessionIds(),
+      sessions: listAnnotatedSessions(100),
+    });
+  });
+
   const buildSnapshot = (options?: SnapshotOptions) => {
     const includeMessages = options?.includeMessages ?? false;
     const includeSessions = options?.includeSessions ?? false;
@@ -264,9 +281,10 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       usage: runtime.session.getTotalUsage(),
       context: runtime.getContextBreakdown(),
       latency: runtime.getLatencySummary(),
+      runningSessionIds: runtime.getRunningSessionIds(),
     };
     if (includeSessions) {
-      snap.sessions = SessionStore.listSessions(runtime.cwd).slice(0, options?.sessionLimit ?? 50);
+      snap.sessions = listAnnotatedSessions(options?.sessionLimit ?? 100);
     }
     if (includeMessages) {
       snap.messages = runtime.session.getAllActiveMessages();
@@ -381,7 +399,8 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       case "get_sessions": {
         const p = validateRpcParams("get_sessions", rawParams);
         sendOk(id, {
-          sessions: SessionStore.listSessions(runtime.cwd).slice(0, p.limit ?? 50),
+          sessions: listAnnotatedSessions(p.limit ?? 100),
+          runningSessionIds: runtime.getRunningSessionIds(),
         });
         return;
       }

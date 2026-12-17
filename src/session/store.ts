@@ -51,12 +51,20 @@ export class SessionStore {
   private originalModel?: string;
   private stickyModel?: string;
   private stickyAgent?: string;
+  private parentSessionId?: string;
+  private isSubagent = false;
 
   constructor(
     cwd: string,
     sessionId?: string,
     customDir?: string,
-    initialMeta?: { model?: string; agent?: string }
+    initialMeta?: {
+      model?: string;
+      agent?: string;
+      parentSessionId?: string;
+      title?: string;
+      isSubagent?: boolean;
+    }
   ) {
     this.cwd = path.resolve(cwd);
     this.id = sessionId || generateSessionUuid();
@@ -71,6 +79,11 @@ export class SessionStore {
       this.originalModel = initialMeta?.model;
       this.stickyModel = initialMeta?.model;
       this.stickyAgent = initialMeta?.agent;
+      this.parentSessionId = initialMeta?.parentSessionId;
+      this.isSubagent = Boolean(initialMeta?.isSubagent || initialMeta?.parentSessionId);
+      if (initialMeta?.title && initialMeta.title.trim()) {
+        this.title = initialMeta.title.trim().slice(0, 72);
+      }
       this.appendNode({
         id: generateId("meta"),
         parentId: null,
@@ -82,6 +95,8 @@ export class SessionStore {
           title: this.title,
           ...(this.stickyModel ? { model: this.stickyModel, originalModel: this.originalModel } : {}),
           ...(this.stickyAgent ? { agent: this.stickyAgent } : {}),
+          ...(this.parentSessionId ? { parentSessionId: this.parentSessionId } : {}),
+          ...(this.isSubagent ? { isSubagent: true } : {}),
         },
       });
       try {
@@ -119,6 +134,14 @@ export class SessionStore {
           }
           if (typeof node.metadata?.agent === "string") {
             this.stickyAgent = node.metadata.agent;
+          }
+          if (typeof node.metadata?.parentSessionId === "string") {
+            this.parentSessionId = node.metadata.parentSessionId;
+          }
+          if (typeof node.metadata?.isSubagent === "boolean") {
+            this.isSubagent = node.metadata.isSubagent;
+          } else if (this.parentSessionId) {
+            this.isSubagent = true;
           }
         }
         if (node.type === "model_change" && typeof node.model === "string" && node.model.trim()) {
@@ -608,8 +631,18 @@ export class SessionStore {
       model: this.stickyModel,
       originalModel: this.originalModel,
       agent: this.stickyAgent,
+      ...(this.parentSessionId ? { parentSessionId: this.parentSessionId } : {}),
+      ...(this.isSubagent ? { isSubagent: true } : {}),
       filePath: this.filePath,
     };
+  }
+
+  getParentSessionId(): string | undefined {
+    return this.parentSessionId;
+  }
+
+  isSubagentSession(): boolean {
+    return this.isSubagent;
   }
 
   static listSessions(cwd: string, customDir?: string): SessionSummary[] {
@@ -629,7 +662,7 @@ export class SessionStore {
           version?: number;
           entries?: Record<string, CachedIndexEntry>;
         };
-        if (parsed.version === 1 && parsed.entries && typeof parsed.entries === "object") {
+        if (parsed.version === 2 && parsed.entries && typeof parsed.entries === "object") {
           cache = parsed.entries;
         }
       }
@@ -674,6 +707,8 @@ export class SessionStore {
         let stickyModel: string | undefined;
         let originalModel: string | undefined;
         let stickyAgent: string | undefined;
+        let parentSessionId: string | undefined;
+        let isSubagent = false;
         let firstAssistantModel: string | undefined;
         let lastAssistantModel: string | undefined;
 
@@ -693,6 +728,14 @@ export class SessionStore {
             }
             if (typeof node.metadata?.agent === "string") {
               stickyAgent = node.metadata.agent;
+            }
+            if (typeof node.metadata?.parentSessionId === "string") {
+              parentSessionId = node.metadata.parentSessionId;
+            }
+            if (typeof node.metadata?.isSubagent === "boolean") {
+              isSubagent = node.metadata.isSubagent;
+            } else if (parentSessionId) {
+              isSubagent = true;
             }
             createdAt = node.timestamp;
           } else if (node.type === "model_change" && typeof node.model === "string") {
@@ -729,6 +772,8 @@ export class SessionStore {
           model: effectiveModel,
           originalModel: effectiveOriginal,
           agent: stickyAgent,
+          ...(parentSessionId ? { parentSessionId } : {}),
+          ...(isSubagent ? { isSubagent: true } : {}),
           filePath: file,
         };
         summaries.push(summary);
@@ -743,7 +788,7 @@ export class SessionStore {
       try {
         fs.writeFileSync(
           indexPath,
-          JSON.stringify({ version: 1, entries: cache }),
+          JSON.stringify({ version: 2, entries: cache }),
           { encoding: "utf8", mode: 0o600 }
         );
       } catch {
@@ -761,6 +806,19 @@ export class SessionStore {
     const dir = customDir || path.join(getDataDir(), "sessions", projectHash(path.resolve(cwd)));
     const filePath = path.join(dir, `${sessionId}.jsonl`);
     if (!fs.existsSync(filePath)) return false;
+
+    // Also clean up any child subagent sub-sessions belonging to this parent session
+    const all = SessionStore.listSessions(cwd, customDir);
+    for (const child of all) {
+      if (child.parentSessionId === sessionId && child.id !== sessionId) {
+        try {
+          if (fs.existsSync(child.filePath)) fs.unlinkSync(child.filePath);
+        } catch {
+          // ignore child cleanup failure
+        }
+      }
+    }
+
     fs.unlinkSync(filePath);
     return true;
   }
