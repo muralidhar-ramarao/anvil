@@ -82,7 +82,7 @@ struct ComposerView: View {
         }
         switch client.modelHealthStatus {
         case "ready": return Color.green
-        case "checking": return Color.orange
+        case "checking", "tier_locked": return Color.orange
         case "unauthenticated", "not_found", "unreachable", "error": return Color.red
         default: return Color.secondary.opacity(0.5)
         }

@@ -691,12 +691,40 @@ final class AnvilClient: ObservableObject {
         sendRpc(method: "check_model_health", params: params) { [weak self] obj in
             guard let self else { return }
             if let ok = obj["ok"] as? Bool, ok, let res = obj["result"] as? [String: Any] {
-                self.modelHealthStatus = (res["status"] as? String) ?? "error"
-                self.modelHealthMessage = (res["message"] as? String) ?? ""
+                let status = (res["status"] as? String) ?? "error"
+                let message = (res["message"] as? String) ?? ""
+                let healthOk = (res["ok"] as? Bool) ?? false
+                let tierLocked = (res["tierLocked"] as? Bool) ?? false
+                self.modelHealthStatus = status
+                self.modelHealthMessage = message
                 self.modelHealthLatencyMs = res["latencyMs"] as? Int
+
+                if warmUp {
+                    let chatText = (res["chatSummary"] as? String) ?? message
+                    if !chatText.isEmpty {
+                        self.appendEntry(ChatEntry(
+                            id: UUID().uuidString,
+                            kind: .notice(level: healthOk ? "info" : "warn"),
+                            text: chatText,
+                            timestamp: Date()
+                        ))
+                    }
+                    if tierLocked || healthOk {
+                        self.refreshModels()
+                    }
+                }
             } else {
+                let errMsg = (obj["error"] as? String) ?? "Health check failed"
                 self.modelHealthStatus = "error"
-                self.modelHealthMessage = (obj["error"] as? String) ?? "Health check failed"
+                self.modelHealthMessage = errMsg
+                if warmUp {
+                    self.appendEntry(ChatEntry(
+                        id: UUID().uuidString,
+                        kind: .notice(level: "warn"),
+                        text: "Warm-up failed: \(errMsg)",
+                        timestamp: Date()
+                    ))
+                }
             }
         }
     }

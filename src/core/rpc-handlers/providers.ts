@@ -132,6 +132,11 @@ export async function handleProviderRpc(
       const outcome = await checkModelHealth(resolved.providerConfig, resolved.modelId, {
         warmUp: p.warmUp,
       });
+      if (outcome.tierLocked) {
+        runtime.router.markModelTierLocked(resolved.spec, outcome.message);
+      } else if (outcome.ok && outcome.warmedUp) {
+        runtime.router.clearTierLock(resolved.spec);
+      }
       sendOk(id, outcome);
       return true;
     }

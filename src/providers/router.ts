@@ -95,6 +95,11 @@ export class ModelRouter {
     });
   }
 
+  clearTierLock(spec: string): void {
+    const resolved = this.resolveSpec(spec);
+    this.tierLocks.delete(resolved.spec);
+  }
+
   clearTierLocksForProvider(providerId: string): void {
     const prefix = `${providerId}/`;
     for (const key of Array.from(this.tierLocks.keys())) {
