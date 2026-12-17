@@ -1,15 +1,21 @@
+import crypto from "node:crypto";
 import { BUILTIN_MODEL_CATALOG } from "../config/defaults.js";
 import type {
   AnvilConfig,
   ModelCallParams,
   ModelInfo,
+  ModelPricingTier,
   ModelProvider,
   ProviderConfig,
   StreamEvent,
   TokenUsage,
 } from "../types.js";
 import { AnthropicProvider } from "./anthropic.js";
-import { isLocalProvider, resolveProviderCredential } from "./auth-store.js";
+import {
+  isLocalProvider,
+  PROVIDER_AUTH_METADATA,
+  resolveProviderCredential,
+} from "./auth-store.js";
 import { GeminiProvider } from "./gemini.js";
 import { OpenAICompatibleProvider } from "./openai-compatible.js";
 
@@ -28,9 +34,32 @@ export interface FallbackNotice {
   reason: string;
 }
 
+interface ObservedTierLock {
+  credFingerprint: string;
+  reason: string;
+}
+
+function detectTierLockReason(message: string, statusCode?: number): string | null {
+  if (
+    (/free_tier/i.test(message) && /\blimit:\s*0\b/i.test(message)) ||
+    /requires a paid tier api key/i.test(message) ||
+    /free tier quota limit is 0/i.test(message)
+  ) {
+    return "Requires Paid Tier API key (Free Tier quota is 0)";
+  }
+  if (
+    statusCode === 403 &&
+    /(billing|paid|tier|quota|upgrade|not enabled|access|subscription)/i.test(message)
+  ) {
+    return "Requires upgraded billing or model access on this provider";
+  }
+  return null;
+}
+
 export class ModelRouter {
   private readonly adapters = new Map<string, ModelProvider>();
   private readonly customProviders = new Map<string, ModelProvider>();
+  private readonly tierLocks = new Map<string, ObservedTierLock>();
 
   constructor(private config: AnvilConfig) {
     const anthropic = new AnthropicProvider();
@@ -40,6 +69,39 @@ export class ModelRouter {
     this.adapters.set("anthropic", anthropic);
     this.adapters.set("openai-compatible", openaiCompat);
     this.adapters.set("gemini", gemini);
+  }
+
+  private getCredentialFingerprint(providerConfig: ProviderConfig): string {
+    const cred = resolveProviderCredential(providerConfig);
+    const raw = `${cred.source}:${cred.apiKey ?? cred.accessToken ?? ""}`;
+    return crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
+  }
+
+  private getActiveTierLock(spec: string, providerConfig: ProviderConfig): string | null {
+    const entry = this.tierLocks.get(spec);
+    if (!entry) return null;
+    if (entry.credFingerprint !== this.getCredentialFingerprint(providerConfig)) {
+      this.tierLocks.delete(spec);
+      return null;
+    }
+    return entry.reason;
+  }
+
+  markModelTierLocked(spec: string, reason: string): void {
+    const resolved = this.resolveSpec(spec);
+    this.tierLocks.set(resolved.spec, {
+      credFingerprint: this.getCredentialFingerprint(resolved.providerConfig),
+      reason,
+    });
+  }
+
+  clearTierLocksForProvider(providerId: string): void {
+    const prefix = `${providerId}/`;
+    for (const key of Array.from(this.tierLocks.keys())) {
+      if (key.startsWith(prefix)) {
+        this.tierLocks.delete(key);
+      }
+    }
   }
 
   updateConfig(config: AnvilConfig): void {
@@ -218,6 +280,13 @@ export class ModelRouter {
           }
 
           if (ev.type === "error") {
+            const lockReason = detectTierLockReason(ev.error.message, ev.statusCode);
+            if (lockReason) {
+              this.tierLocks.set(resolved.spec, {
+                credFingerprint: this.getCredentialFingerprint(resolved.providerConfig),
+                reason: lockReason,
+              });
+            }
             if (!yieldedAnyContent && ev.retryable) {
               retryableError = ev.error;
               break;
@@ -225,6 +294,10 @@ export class ModelRouter {
               fatalError = ev.error;
               break;
             }
+          }
+
+          if (yieldedAnyContent && this.tierLocks.has(resolved.spec)) {
+            this.tierLocks.delete(resolved.spec);
           }
 
           yield { ...ev, resolvedSpec: resolved.spec };
@@ -343,6 +416,19 @@ export class ModelRouter {
         for (const m of discovered) {
           const key = `${m.provider}/${m.id}`;
           const meta = catalogMeta.get(key);
+          const lockReason = this.getActiveTierLock(key, pConf);
+          const inferredTier: ModelPricingTier | undefined =
+            m.pricingTier ??
+            (local
+              ? "local"
+              : m.id.toLowerCase().endsWith(":free")
+                ? "free"
+                : lockReason
+                  ? "paid"
+                  : (m.inputCostPerMillion ?? meta?.inputCostPerMillion ?? 0) > 0
+                    ? "paid"
+                    : undefined);
+          const upgradeUrl = PROVIDER_AUTH_METADATA[pConf.id]?.consoleUrl;
           models.set(key, {
             ...(meta ?? {}),
             ...m,
@@ -352,6 +438,9 @@ export class ModelRouter {
             supportsVision: m.supportsVision ?? meta?.supportsVision,
             inputCostPerMillion: m.inputCostPerMillion ?? meta?.inputCostPerMillion,
             outputCostPerMillion: m.outputCostPerMillion ?? meta?.outputCostPerMillion,
+            ...(inferredTier ? { pricingTier: inferredTier } : {}),
+            ...(lockReason ? { tierLocked: true, tierLockReason: lockReason } : {}),
+            ...(upgradeUrl ? { upgradeUrl } : {}),
           });
         }
 
@@ -360,17 +449,20 @@ export class ModelRouter {
           const key = `${pConf.id}/${pConf.defaultModel}`;
           if (!models.has(key)) {
             const meta = catalogMeta.get(key);
-            models.set(
-              key,
-              meta ?? {
+            const lockReason = this.getActiveTierLock(key, pConf);
+            const upgradeUrl = PROVIDER_AUTH_METADATA[pConf.id]?.consoleUrl;
+            models.set(key, {
+              ...(meta ?? {
                 id: pConf.defaultModel,
                 provider: pConf.id,
                 name: pConf.defaultModel,
                 contextWindow: 128_000,
                 maxOutputTokens: 16_384,
                 supportsTools: true,
-              }
-            );
+              }),
+              ...(lockReason ? { pricingTier: "paid", tierLocked: true, tierLockReason: lockReason } : {}),
+              ...(upgradeUrl ? { upgradeUrl } : {}),
+            });
           }
         }
       });

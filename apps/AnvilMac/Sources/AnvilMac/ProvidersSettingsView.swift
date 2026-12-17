@@ -116,6 +116,21 @@ struct ProvidersSettingsView: View {
 
             Spacer()
 
+            if !prov.isLocal, let urlStr = prov.consoleUrl, let url = URL(string: urlStr) {
+                Button {
+                    NSWorkspace.shared.open(url)
+                } label: {
+                    Image(systemName: "key.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
+                        .padding(6)
+                        .background(Color.secondary.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .help("Get Paid API Key / Manage Billing for \(prov.name)")
+            }
+
             if prov.connected || prov.isLocal {
                 if prov.connected && !prov.isLocal {
                     Circle()

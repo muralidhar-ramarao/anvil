@@ -82,6 +82,8 @@ export interface ProviderConfig {
   enabled?: boolean;
 }
 
+export type ModelPricingTier = "free" | "local" | "paid";
+
 export interface ModelInfo {
   id: string;
   provider: string;
@@ -93,6 +95,14 @@ export interface ModelInfo {
   supportsVision?: boolean;
   inputCostPerMillion?: number;
   outputCostPerMillion?: number;
+  /** Live-known pricing tier (`local` for local servers, `free` for $0 cloud models, `paid` when positive pricing or paid-tier lock is observed). */
+  pricingTier?: ModelPricingTier;
+  /** True when this model returned a hard billing/tier block (e.g., Free Tier limit: 0) for the active credential. */
+  tierLocked?: boolean;
+  /** Short user-facing explanation of why the model is locked. */
+  tierLockReason?: string;
+  /** Provider console / billing URL for obtaining or upgrading an API key. */
+  upgradeUrl?: string;
 }
 
 export interface ToolSchema {

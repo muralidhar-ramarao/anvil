@@ -351,6 +351,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
             supportsTools: true,
             inputCostPerMillion: 0,
             outputCostPerMillion: 0,
+            pricingTier: "local",
           }));
         }
       } catch {
@@ -374,7 +375,12 @@ export class OpenAICompatibleProvider implements ModelProvider {
       });
       if (!res.ok) return [];
       const json = (await res.json()) as {
-        data?: Array<{ id: string; context_length?: number; name?: string }>;
+        data?: Array<{
+          id: string;
+          context_length?: number;
+          name?: string;
+          pricing?: { prompt?: string | number; completion?: string | number };
+        }>;
       };
       const filtered = (json.data ?? []).filter((m) => {
         const lower = m.id.toLowerCase();
@@ -401,15 +407,42 @@ export class OpenAICompatibleProvider implements ModelProvider {
       return filtered
         .sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true }))
         .slice(0, 80)
-        .map((m) => ({
-          id: m.id,
-          provider: config.id,
-          name: m.name ?? m.id,
-          contextWindow: m.context_length ?? 128_000,
-          maxOutputTokens: 16_384,
-          supportsTools: true,
-          supportsThinking: /\b(o1|o3|o4|reasoner|r1|thinking)\b/i.test(m.id),
-        }));
+        .map((m) => {
+          const promptPrice =
+            m.pricing?.prompt !== undefined ? Number(m.pricing.prompt) : undefined;
+          const compPrice =
+            m.pricing?.completion !== undefined ? Number(m.pricing.completion) : undefined;
+          const hasNumericPricing =
+            promptPrice !== undefined &&
+            !Number.isNaN(promptPrice) &&
+            compPrice !== undefined &&
+            !Number.isNaN(compPrice);
+          const isExplicitFree =
+            m.id.toLowerCase().endsWith(":free") ||
+            (hasNumericPricing && promptPrice === 0 && compPrice === 0);
+          const isExplicitPaid =
+            hasNumericPricing && (promptPrice > 0 || compPrice > 0);
+          return {
+            id: m.id,
+            provider: config.id,
+            name: m.name ?? m.id,
+            contextWindow: m.context_length ?? 128_000,
+            maxOutputTokens: 16_384,
+            supportsTools: true,
+            supportsThinking: /\b(o1|o3|o4|reasoner|r1|thinking)\b/i.test(m.id),
+            ...(local
+              ? { pricingTier: "local" as const, inputCostPerMillion: 0, outputCostPerMillion: 0 }
+              : isExplicitFree
+                ? { pricingTier: "free" as const, inputCostPerMillion: 0, outputCostPerMillion: 0 }
+                : isExplicitPaid
+                  ? {
+                      pricingTier: "paid" as const,
+                      inputCostPerMillion: Number((promptPrice * 1_000_000).toFixed(4)),
+                      outputCostPerMillion: Number((compPrice * 1_000_000).toFixed(4)),
+                    }
+                  : {}),
+          };
+        });
     } catch {
       return [];
     }

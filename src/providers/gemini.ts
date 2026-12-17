@@ -224,10 +224,18 @@ export class GeminiProvider implements ModelProvider {
 
     if (!response.ok || !response.body) {
       const errText = await response.text().catch(() => response.statusText);
+      const isFreeTierZeroQuota =
+        response.status === 429 &&
+        /free_tier/i.test(errText) &&
+        /\blimit:\s*0\b/i.test(errText);
+      const message = isFreeTierZeroQuota
+        ? `Gemini model "${params.model}" requires a Paid Tier API key (Free Tier quota limit is 0). Switch to a Free-Tier Flash model or enable billing at https://aistudio.google.com/apikey.`
+        : `Gemini API error (${response.status}): ${errText}`;
       yield {
         type: "error",
-        error: new Error(`Gemini API error (${response.status}): ${errText}`),
-        retryable: isRetryableStatus(response.status),
+        error: new Error(message),
+        // Do not burn retry backoff on hard Free Tier limit: 0 blocks — fail fast / trigger fallback immediately
+        retryable: isFreeTierZeroQuota ? false : isRetryableStatus(response.status),
         statusCode: response.status,
       };
       return;

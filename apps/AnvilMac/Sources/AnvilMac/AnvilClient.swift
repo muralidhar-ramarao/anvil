@@ -1643,6 +1643,12 @@ final class AnvilClient: ObservableObject {
             let msg = (data["message"] as? String) ?? "Unknown error"
             isBusy = false
             appendEntry(ChatEntry(id: UUID().uuidString, kind: .notice(level: "error"), text: msg, timestamp: Date()))
+            if msg.localizedCaseInsensitiveContains("Paid Tier")
+                || msg.localizedCaseInsensitiveContains("Free Tier")
+                || msg.localizedCaseInsensitiveContains("limit: 0")
+                || msg.localizedCaseInsensitiveContains("upgraded billing") {
+                refreshModels()
+            }
 
         default:
             break

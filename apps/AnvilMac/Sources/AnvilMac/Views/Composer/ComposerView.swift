@@ -68,7 +68,31 @@ struct ComposerView: View {
         return .orange
     }
 
+    private var activeDiscoveredModel: DiscoveredModel? {
+        client.discoveredModels.first(where: { $0.id == client.activeModel })
+    }
+
+    private var activeModelProviderId: String {
+        String(client.activeModel.split(separator: "/").first ?? "")
+    }
+
+    private var activeModelUpgradeUrl: URL? {
+        if let raw = activeDiscoveredModel?.upgradeUrl, let url = URL(string: raw) {
+            return url
+        }
+        if let prov = client.providers.first(where: { $0.providerId == activeModelProviderId }),
+           !prov.isLocal,
+           let raw = prov.consoleUrl,
+           let url = URL(string: raw) {
+            return url
+        }
+        return nil
+    }
+
     private var modelHealthColor: Color {
+        if activeDiscoveredModel?.tierLocked == true {
+            return Color.orange
+        }
         switch client.modelHealthStatus {
         case "ready": return Color.green
         case "checking": return Color.orange
@@ -344,11 +368,12 @@ struct ComposerView: View {
                                     Button {
                                         client.selectModel(m.id)
                                     } label: {
-                                        HStack {
-                                            Text(m.id)
-                                            if m.id == client.activeModel {
-                                                Image(systemName: "checkmark")
-                                            }
+                                        if m.tierLocked {
+                                            Label(m.menuRowTitle(useFullId: true), systemImage: "lock.fill")
+                                        } else if m.id == client.activeModel {
+                                            Label(m.menuRowTitle(useFullId: true), systemImage: "checkmark")
+                                        } else {
+                                            Text(m.menuRowTitle(useFullId: true))
                                         }
                                     }
                                 }
@@ -359,11 +384,12 @@ struct ComposerView: View {
                                             Button {
                                                 client.selectModel(m.id)
                                             } label: {
-                                                HStack {
-                                                    Text(m.name)
-                                                    if m.id == client.activeModel {
-                                                        Image(systemName: "checkmark")
-                                                    }
+                                                if m.tierLocked {
+                                                    Label(m.menuRowTitle(), systemImage: "lock.fill")
+                                                } else if m.id == client.activeModel {
+                                                    Label(m.menuRowTitle(), systemImage: "checkmark")
+                                                } else {
+                                                    Text(m.menuRowTitle())
                                                 }
                                             }
                                         }
@@ -372,9 +398,19 @@ struct ComposerView: View {
                             }
                         }
                         Divider()
-                        if !client.modelHealthMessage.isEmpty {
+                        if let lockReason = activeDiscoveredModel?.tierLockReason {
+                            Text(lockReason)
+                                .foregroundStyle(Color.orange)
+                        } else if !client.modelHealthMessage.isEmpty {
                             Text(client.modelHealthMessage)
                                 .foregroundStyle(Color.secondary)
+                        }
+                        if let upgradeUrl = activeModelUpgradeUrl {
+                            Button {
+                                NSWorkspace.shared.open(upgradeUrl)
+                            } label: {
+                                Label("Get / Upgrade Paid API Key…", systemImage: "key.fill")
+                            }
                         }
                         Button {
                             client.checkModelHealth(warmUp: true)
@@ -391,14 +427,29 @@ struct ComposerView: View {
                             Circle()
                                 .fill(modelHealthColor)
                                 .frame(width: 6, height: 6)
-                            Image(systemName: "cpu")
-                                .font(.caption)
-                                .foregroundStyle(Color.secondary)
+                            if activeDiscoveredModel?.tierLocked == true {
+                                Image(systemName: "lock.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.orange)
+                            } else {
+                                Image(systemName: "cpu")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.secondary)
+                            }
                             Text(compactModelLabel)
                                 .font(.caption)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                                 .frame(maxWidth: 165, alignment: .leading)
+                            if let badge = activeDiscoveredModel?.tierBadgeText {
+                                Text(badge)
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(Color.green)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(Color.green.opacity(0.14))
+                                    .clipShape(Capsule())
+                            }
                         }
                         .padding(.horizontal, 7)
                         .padding(.vertical, 4)
@@ -408,7 +459,31 @@ struct ComposerView: View {
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                     .disabled(!client.isConnected || client.isBusy)
-                    .help(client.modelHealthMessage.isEmpty ? "Model: \(client.activeModel)" : "\(client.activeModel) — \(client.modelHealthMessage)")
+                    .help(
+                        activeDiscoveredModel?.tierLockReason
+                            ?? (client.modelHealthMessage.isEmpty ? "Model: \(client.activeModel)" : "\(client.activeModel) — \(client.modelHealthMessage)")
+                    )
+
+                    if let upgradeUrl = activeModelUpgradeUrl {
+                        let isLocked = activeDiscoveredModel?.tierLocked == true
+                        Button {
+                            NSWorkspace.shared.open(upgradeUrl)
+                        } label: {
+                            Image(systemName: "key.fill")
+                                .font(.caption2)
+                                .foregroundStyle(isLocked ? Color.orange : Color.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 5)
+                                .background(isLocked ? Color.orange.opacity(0.14) : Color.secondary.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                        .help(
+                            isLocked
+                                ? "Paid API key required — click to enable billing or get a paid API key for \(activeModelProviderId.capitalized)"
+                                : "Get Paid API Key / Manage Billing for \(activeModelProviderId.capitalized)"
+                        )
+                    }
 
                     // Effort level dropdown
                     Menu {

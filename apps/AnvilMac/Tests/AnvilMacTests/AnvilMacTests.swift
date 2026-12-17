@@ -232,4 +232,44 @@ final class AnvilMacTests: XCTestCase {
         let tabDisplay = BrowserTabSummaryItem(id: "tab-9", title: "", url: "http://localhost:3000/app", isLoading: false, errorCount: 0)
         XCTAssertEqual(tabDisplay.displayTitle, "localhost")
     }
+
+    func testDiscoveredModelDecodesTierBadgesAndLockMetadata() {
+        let raw: [[String: Any]] = [
+            [
+                "provider": "openrouter",
+                "id": "meta/llama-3:free",
+                "name": "Llama 3 Free",
+                "pricingTier": "free",
+                "upgradeUrl": "https://openrouter.ai/keys",
+            ],
+            [
+                "provider": "gemini",
+                "id": "gemini-4-neon",
+                "name": "Gemini 4 Neon",
+                "pricingTier": "paid",
+                "tierLocked": true,
+                "tierLockReason": "Requires Paid Tier API key (Free Tier quota is 0)",
+                "upgradeUrl": "https://aistudio.google.com/apikey",
+            ],
+            [
+                "provider": "ollama",
+                "id": "qwen3-coder:latest",
+                "name": "qwen3-coder:latest",
+                "pricingTier": "local",
+            ],
+        ]
+
+        let decoded = WireDecoder.decode([DiscoveredModelDTO].self, from: raw)!.map { $0.toDomain() }
+        XCTAssertEqual(decoded.count, 3)
+        XCTAssertEqual(decoded[0].tierBadgeText, "Free")
+        XCTAssertFalse(decoded[0].tierLocked)
+        XCTAssertEqual(decoded[0].menuRowTitle(), "Llama 3 Free — Free")
+
+        XCTAssertTrue(decoded[1].tierLocked)
+        XCTAssertEqual(decoded[1].upgradeUrl, "https://aistudio.google.com/apikey")
+        XCTAssertEqual(decoded[1].menuRowTitle(), "Gemini 4 Neon — Paid")
+
+        XCTAssertEqual(decoded[2].tierBadgeText, "Local")
+        XCTAssertEqual(decoded[2].menuRowTitle(), "qwen3-coder:latest — Local")
+    }
 }
