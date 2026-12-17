@@ -173,7 +173,8 @@ describe("v0.5 Sticky Session Models, Provider Auth, Portable Skills & Plugins",
       expect(initial.find((p) => p.providerId === "xai")?.connected).toBe(false);
       expect(initial.find((p) => p.providerId === "ollama")?.isLocal).toBe(true);
 
-      setProviderApiKey("anthropic", "sk-ant-api03-supersecret9876", {
+      const fakeTesterApiKey = "FAKE_TESTER_API_KEY_NOT_REAL";
+      setProviderApiKey("anthropic", fakeTesterApiKey, {
         accountLabel: "Work Anthropic",
       });
       const authPath = getAuthStorePath();
@@ -185,8 +186,8 @@ describe("v0.5 Sticky Session Models, Provider Auth, Portable Skills & Plugins",
       // Verify on-disk file is AES-256-GCM ciphertext and contains no plaintext secret
       const rawOnDisk = fs.readFileSync(authPath, "utf8");
       expect(rawOnDisk).toContain('"alg": "aes-256-gcm"');
-      expect(rawOnDisk).not.toContain("supersecret9876");
-      expect(rawOnDisk).not.toContain("sk-ant-api03");
+      expect(rawOnDisk).not.toContain("FAKE_TESTER_API_KEY");
+      expect(rawOnDisk).not.toContain("NOT_REAL");
 
       // Wrong key cannot decrypt the vault
       process.env.ANVIL_AUTH_MASTER_KEY = crypto.randomBytes(32).toString("hex");
@@ -199,8 +200,8 @@ describe("v0.5 Sticky Session Models, Provider Auth, Portable Skills & Plugins",
       const ant = afterSave.find((p) => p.providerId === "anthropic");
       expect(ant?.connected).toBe(true);
       expect(ant?.authMethod).toBe("api_key");
-      expect(ant?.maskedKey).toBe(maskSecret("sk-ant-api03-supersecret9876"));
-      expect(ant?.maskedKey).not.toContain("supersecret");
+      expect(ant?.maskedKey).toBe(maskSecret(fakeTesterApiKey));
+      expect(ant?.maskedKey).not.toContain("TESTER_API_KEY");
 
       expect(clearProviderCredential("anthropic")).toBe(true);
       const afterLogout = listProviderAuthStatuses(structuredClone(DEFAULT_CONFIG), cleanEnv);
@@ -214,7 +215,7 @@ describe("v0.5 Sticky Session Models, Provider Auth, Portable Skills & Plugins",
         JSON.stringify({
           version: 1,
           providers: {
-            openai: { authMethod: "api_key", apiKey: "sk-legacy-12345678", updatedAt: Date.now() },
+            openai: { authMethod: "api_key", apiKey: "FAKE_TESTER_LEGACY_API_KEY", updatedAt: Date.now() },
           },
         }),
         { mode: 0o600 }
@@ -361,7 +362,7 @@ describe("v0.5 Sticky Session Models, Provider Auth, Portable Skills & Plugins",
       // Save & logout provider key (without network verify)
       const saveKey = await call("r1", "set_provider_key", {
         providerId: "xai",
-        apiKey: "xai-test-key-1234567890",
+        apiKey: "FAKE_TESTER_XAI_API_KEY",
         verify: false,
       });
       expect(saveKey.ok).toBe(true);
