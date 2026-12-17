@@ -244,201 +244,32 @@ struct SessionsColumnView: View {
             } else {
                 List {
                     ForEach(nodes) { node in
-                        let session = node.parent
-                        let isActive = session.id == client.sessionId
-                        let hasChildren = !node.children.isEmpty
-                        let isExpanded = expandedSessionIds.contains(session.id) || !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty
-                        let isWorking = session.isRunning || node.hasRunningChild
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(alignment: .top, spacing: 4) {
-                                if hasChildren {
-                                    Button {
-                                        withAnimation(.easeInOut(duration: 0.14)) {
-                                            if expandedSessionIds.contains(session.id) {
-                                                expandedSessionIds.remove(session.id)
-                                            } else {
-                                                expandedSessionIds.insert(session.id)
-                                            }
-                                        }
-                                    } label: {
-                                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                            .font(.system(size: 9, weight: .semibold))
-                                            .foregroundStyle(Color.secondary)
-                                            .frame(width: 14, height: 18)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help(isExpanded ? "Collapse sub-sessions" : "Expand \(node.children.count) sub-session(s)")
-                                }
-
-                                Button {
-                                    if client.isConnected && !client.isBusy && !isActive {
-                                        client.switchSession(session.id)
-                                    }
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        HStack(alignment: .center, spacing: 5) {
-                                            if isWorking {
-                                                ProgressView()
-                                                    .controlSize(.mini)
-                                                    .scaleEffect(0.72)
-                                                    .frame(width: 12, height: 12)
-                                                    .help("Session is actively working")
-                                            }
-                                            Text(session.title)
-                                                .font(.callout)
-                                                .fontWeight((isActive || isWorking) ? .semibold : .regular)
-                                                .foregroundStyle((isActive || isWorking) ? Color(nsColor: .labelColor) : Color.secondary)
-                                                .lineLimit(2)
-                                            Spacer(minLength: 2)
-                                            if hasChildren {
-                                                HStack(spacing: 2) {
-                                                    Image(systemName: "arrow.branch")
-                                                        .font(.system(size: 8, weight: .semibold))
-                                                    Text("\(node.children.count)")
-                                                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                                }
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 1)
-                                                .background((node.hasRunningChild ? Color.accentColor : Color.secondary).opacity(0.16))
-                                                .foregroundStyle(node.hasRunningChild ? Color.accentColor : Color.secondary)
-                                                .clipShape(Capsule())
-                                            }
-                                        }
-
-                                        HStack(spacing: 6) {
-                                            Text("\(session.messageCount) msg\(session.messageCount == 1 ? "" : "s")")
-                                                .font(.caption2)
-                                                .foregroundStyle(Color.secondary)
-                                            Text("•")
-                                                .font(.caption2)
-                                                .foregroundStyle(Color.secondary.opacity(0.6))
-                                            Text(Self.relativeDateFormatter.localizedString(for: session.updatedAt, relativeTo: Date()))
-                                                .font(.caption2)
-                                                .foregroundStyle(Color.secondary)
-                                            if isWorking {
-                                                Text("•")
-                                                    .font(.caption2)
-                                                    .foregroundStyle(Color.secondary.opacity(0.6))
-                                                Text("Working")
-                                                    .font(.system(size: 10, weight: .medium))
-                                                    .foregroundStyle(Color.accentColor)
-                                            }
-                                            Spacer()
-                                        }
-
-                                        if let shortModel = session.shortModelLabel {
-                                            HStack(spacing: 4) {
-                                                Image(systemName: "pin.fill")
-                                                    .font(.system(size: 8))
-                                                Text(shortModel)
-                                                    .font(.system(size: 10, design: .monospaced))
-                                                    .lineLimit(1)
-                                            }
-                                            .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.vertical, 6)
-                            .padding(.horizontal, 8)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(isActive ? Color.accentColor.opacity(0.15) : Color.clear)
-                            )
-                            .contextMenu {
-                                sessionContextMenu(for: session)
-                            }
-
-                            // Collapsible child sub-sessions created by subagents
-                            if hasChildren && isExpanded {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    ForEach(node.children) { sub in
-                                        let subActive = sub.id == client.sessionId
-                                        Button {
-                                            if client.isConnected && !client.isBusy && !subActive {
-                                                client.switchSession(sub.id)
-                                            }
-                                        } label: {
-                                            HStack(alignment: .top, spacing: 6) {
-                                                RoundedRectangle(cornerRadius: 1)
-                                                    .fill(sub.isRunning ? Color.accentColor : Color.secondary.opacity(0.32))
-                                                    .frame(width: 2)
-                                                    .padding(.vertical, 2)
-
-                                                VStack(alignment: .leading, spacing: 3) {
-                                                    HStack(spacing: 5) {
-                                                        if sub.isRunning {
-                                                            ProgressView()
-                                                                .controlSize(.mini)
-                                                                .scaleEffect(0.7)
-                                                                .frame(width: 11, height: 11)
-                                                                .help("Subagent is actively working")
-                                                        } else {
-                                                            Image(systemName: "arrow.turn.down.right")
-                                                                .font(.system(size: 9))
-                                                                .foregroundStyle(Color.secondary)
-                                                        }
-
-                                                        if let agentName = sub.agent, !agentName.isEmpty {
-                                                            Text(agentName.uppercased())
-                                                                .font(.system(size: 8, weight: .bold, design: .monospaced))
-                                                                .padding(.horizontal, 4)
-                                                                .padding(.vertical, 1)
-                                                                .background(Color.purple.opacity(0.16))
-                                                                .foregroundStyle(Color.purple)
-                                                                .clipShape(Capsule())
-                                                        }
-
-                                                        Text(sub.title)
-                                                            .font(.caption)
-                                                            .fontWeight((subActive || sub.isRunning) ? .semibold : .regular)
-                                                            .foregroundStyle((subActive || sub.isRunning) ? Color(nsColor: .labelColor) : Color.secondary)
-                                                            .lineLimit(1)
-                                                            .truncationMode(.tail)
-                                                        Spacer(minLength: 2)
-                                                    }
-
-                                                    HStack(spacing: 5) {
-                                                        Text("\(sub.messageCount) msg\(sub.messageCount == 1 ? "" : "s")")
-                                                            .font(.system(size: 10))
-                                                            .foregroundStyle(Color.secondary)
-                                                        Text("•")
-                                                            .font(.system(size: 10))
-                                                            .foregroundStyle(Color.secondary.opacity(0.6))
-                                                        Text(sub.isRunning ? "Running…" : Self.relativeDateFormatter.localizedString(for: sub.updatedAt, relativeTo: Date()))
-                                                            .font(.system(size: 10))
-                                                            .foregroundStyle(sub.isRunning ? Color.accentColor : Color.secondary)
-                                                        Spacer()
-                                                    }
-                                                }
-                                            }
-                                            .padding(.vertical, 5)
-                                            .padding(.horizontal, 7)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 6)
-                                                    .fill(subActive ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.05))
-                                            )
-                                            .contentShape(Rectangle())
-                                        }
-                                        .buttonStyle(.plain)
-                                        .contextMenu {
-                                            sessionContextMenu(for: sub)
-                                        }
+                        SessionTreeRowView(
+                            node: node,
+                            client: client,
+                            isExpanded: expandedSessionIds.contains(node.parent.id)
+                                || !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty,
+                            onToggleExpand: {
+                                withAnimation(.easeInOut(duration: 0.14)) {
+                                    if expandedSessionIds.contains(node.parent.id) {
+                                        expandedSessionIds.remove(node.parent.id)
+                                    } else {
+                                        expandedSessionIds.insert(node.parent.id)
                                     }
                                 }
-                                .padding(.leading, 14)
+                            },
+                            relativeDate: { date in
+                                Self.relativeDateFormatter.localizedString(for: date, relativeTo: Date())
+                            },
+                            contextMenuBuilder: { session in
+                                AnyView(sessionContextMenu(for: session))
                             }
-                        }
-                        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+                        )
+                        .listRowInsets(EdgeInsets(top: 1, leading: 6, bottom: 1, trailing: 6))
+                        .listRowSeparator(.hidden)
                     }
                 }
-                .listStyle(.inset)
+                .listStyle(.plain)
             }
         }
         .onChange(of: client.runningSessionIds) { _, running in
@@ -480,5 +311,206 @@ struct SessionsColumnView: View {
         Button("Delete Session", role: .destructive) {
             client.deleteSession(session.id)
         }
+    }
+}
+
+private struct SessionTreeRowView: View {
+    let node: SessionTreeNode
+    @ObservedObject var client: AnvilClient
+    let isExpanded: Bool
+    let onToggleExpand: () -> Void
+    let relativeDate: (Date) -> String
+    let contextMenuBuilder: (SessionItem) -> AnyView
+
+    @State private var hoveredRowId: String? = nil
+
+    var body: some View {
+        let session = node.parent
+        let isActive = session.id == client.sessionId
+        let hasChildren = !node.children.isEmpty
+        let isWorking = session.isRunning || node.hasRunningChild
+        let isHovered = hoveredRowId == session.id
+
+        VStack(alignment: .leading, spacing: 2) {
+            // Compact single-line parent row
+            HStack(spacing: 6) {
+                if hasChildren {
+                    Button(action: onToggleExpand) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Color.secondary)
+                            .frame(width: 14, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(isExpanded ? "Collapse sub-sessions" : "Expand \(node.children.count) sub-sessions")
+                } else {
+                    Spacer()
+                        .frame(width: 14)
+                }
+
+                if isWorking {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.72)
+                        .frame(width: 13, height: 13)
+                        .help("Session is actively working")
+                }
+
+                Button {
+                    if client.isConnected && !client.isBusy && !isActive {
+                        client.switchSession(session.id)
+                    }
+                } label: {
+                    Text(session.title)
+                        .font(.callout)
+                        .fontWeight((isActive || isWorking) ? .medium : .regular)
+                        .foregroundStyle((isActive || isWorking) ? Color(nsColor: .labelColor) : Color.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if isHovered || isActive {
+                    Menu {
+                        contextMenuBuilder(session)
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color.secondary)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                } else if hasChildren {
+                    HStack(spacing: 3) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Color.purple)
+                        Text("\(node.children.count)")
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary)
+                    }
+                    .onTapGesture(perform: onToggleExpand)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(isActive ? Color.primary.opacity(0.09) : (isHovered ? Color.primary.opacity(0.04) : Color.clear))
+            )
+            .help(tooltip(for: session))
+            .onHover { hovering in
+                hoveredRowId = hovering ? session.id : (hoveredRowId == session.id ? nil : hoveredRowId)
+            }
+            .contextMenu {
+                contextMenuBuilder(session)
+            }
+
+            // Continuous thin left vertical guide + clean indented child sub-session rows
+            if hasChildren && isExpanded {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(node.children) { sub in
+                        let subActive = sub.id == client.sessionId
+                        let subHovered = hoveredRowId == sub.id
+                        let subTitle = formattedSubTitle(sub)
+
+                        HStack(spacing: 6) {
+                            if sub.isRunning {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .scaleEffect(0.68)
+                                    .frame(width: 12, height: 12)
+                                    .help("Subagent is actively working")
+                            }
+
+                            Button {
+                                if client.isConnected && !client.isBusy && !subActive {
+                                    client.switchSession(sub.id)
+                                }
+                            } label: {
+                                Text(subTitle)
+                                    .font(.callout)
+                                    .fontWeight((subActive || sub.isRunning) ? .medium : .regular)
+                                    .foregroundStyle((subActive || sub.isRunning) ? Color(nsColor: .labelColor) : Color.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if subHovered || subActive {
+                                Menu {
+                                    contextMenuBuilder(sub)
+                                } label: {
+                                    Image(systemName: "ellipsis")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(Color.secondary)
+                                        .frame(width: 18, height: 18)
+                                        .contentShape(Rectangle())
+                                }
+                                .menuStyle(.borderlessButton)
+                                .menuIndicator(.hidden)
+                                .fixedSize()
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(subActive ? Color.primary.opacity(0.09) : (subHovered ? Color.primary.opacity(0.04) : Color.clear))
+                        )
+                        .help(tooltip(for: sub))
+                        .onHover { hovering in
+                            hoveredRowId = hovering ? sub.id : (hoveredRowId == sub.id ? nil : hoveredRowId)
+                        }
+                        .contextMenu {
+                            contextMenuBuilder(sub)
+                        }
+                    }
+                }
+                .padding(.leading, 24)
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(Color.secondary.opacity(0.24))
+                        .frame(width: 1)
+                        .padding(.leading, 15)
+                        .padding(.vertical, 4)
+                }
+                .padding(.bottom, 4)
+            }
+        }
+    }
+
+    private func formattedSubTitle(_ sub: SessionItem) -> String {
+        var base = sub.title
+        if let agent = sub.agent, !agent.isEmpty {
+            let bracketPrefix = "[\(agent)] "
+            if base.hasPrefix(bracketPrefix) {
+                base = String(base.dropFirst(bracketPrefix.count))
+            }
+            return "\(base) (@\(agent))"
+        }
+        return base
+    }
+
+    private func tooltip(for session: SessionItem) -> String {
+        var parts = [
+            session.title,
+            "\(session.messageCount) msg\(session.messageCount == 1 ? "" : "s") • \(relativeDate(session.updatedAt))",
+        ]
+        if let model = session.shortModelLabel {
+            parts.append("Model: \(model)")
+        }
+        if session.isRunning {
+            parts.append("Status: Working")
+        }
+        return parts.joined(separator: "\n")
     }
 }
