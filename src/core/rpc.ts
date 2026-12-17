@@ -560,6 +560,33 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
         return;
       }
 
+      case "rewind_session": {
+        const p = validateRpcParams("rewind_session", rawParams);
+        if (turnInFlight) {
+          throw new RpcError(
+            "BUSY",
+            "Cannot rewind while a turn is in progress. Abort the active turn first."
+          );
+        }
+        const res = runtime.rewindToMessage(p.messageId, {
+          includeMessage: p.includeMessage,
+          restoreFiles: p.restoreFiles,
+        });
+        if (!res.ok) {
+          throw new RpcError("NOT_FOUND", `Message "${p.messageId}" was not found in active session.`);
+        }
+        sendOk(id, {
+          action: "hydrate_session",
+          rewound: true,
+          removedMessages: res.removedMessages,
+          restoredPrompt: res.restoredPrompt,
+          restoredFiles: res.restoredFiles,
+          deletedFiles: res.deletedFiles,
+          snapshot: buildSnapshot({ includeMessages: true, includeSessions: true }),
+        });
+        return;
+      }
+
       case "trust_workspace": {
         validateRpcParams("trust_workspace", rawParams);
         const canonical = await runtime.trustCurrentWorkspace();

@@ -64,8 +64,19 @@ struct TranscriptScrollView: View {
                     ForEach(blocks) { block in
                         switch block {
                         case .entry(let entry):
-                            EntryRowView(entry: entry, showThinking: showThinking)
-                                .id(block.id)
+                            EntryRowView(
+                                entry: entry,
+                                showThinking: showThinking,
+                                canRewind: client.isConnected && !client.isBusy,
+                                onRewind: { includeMessage, restoreFiles in
+                                    client.rewindToMessage(
+                                        entry.id,
+                                        includeMessage: includeMessage,
+                                        restoreFiles: restoreFiles
+                                    )
+                                }
+                            )
+                            .id(block.id)
                         case .toolGroup(_, let tools):
                             ActivityGroupCardView(tools: tools)
                                 .id(block.id)
@@ -217,11 +228,231 @@ struct ContextPopoverView: View {
     }
 }
 
+// MARK: - Markdown Fenced Block Parser & Copyable Rendering
+
+enum MarkdownSegment: Equatable {
+    case prose(String)
+    case codeBlock(language: String?, code: String)
+}
+
+enum MarkdownSegmentParser {
+    /// Splits assistant Markdown into prose and fenced code/markdown blocks (```` ``` ```` or `~~~`)
+    /// so every fenced block gets a dedicated Copy button while prose keeps full inline Markdown styling.
+    static func parse(_ input: String) -> [MarkdownSegment] {
+        guard !input.isEmpty else { return [] }
+        let lines = input.components(separatedBy: "\n")
+        var segments: [MarkdownSegment] = []
+        var proseLines: [String] = []
+        var codeLines: [String] = []
+        var activeFenceChar: Character? = nil
+        var activeFenceLen: Int = 0
+        var activeLanguage: String? = nil
+
+        func flushProse() {
+            guard !proseLines.isEmpty else { return }
+            let joined = proseLines.joined(separator: "\n")
+            if !joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                segments.append(.prose(joined))
+            }
+            proseLines.removeAll()
+        }
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let fenceChar = activeFenceChar {
+                // Closing fence: at least `activeFenceLen` of `fenceChar` and nothing else
+                let fenceCount = trimmed.prefix(while: { $0 == fenceChar }).count
+                if fenceCount >= activeFenceLen && trimmed.dropFirst(fenceCount).trimmingCharacters(in: .whitespaces).isEmpty {
+                    segments.append(.codeBlock(language: activeLanguage, code: codeLines.joined(separator: "\n")))
+                    codeLines.removeAll()
+                    activeFenceChar = nil
+                    activeFenceLen = 0
+                    activeLanguage = nil
+                } else {
+                    codeLines.append(line)
+                }
+            } else {
+                let firstChar = trimmed.first
+                if firstChar == "`" || firstChar == "~" {
+                    let count = trimmed.prefix(while: { $0 == firstChar }).count
+                    if count >= 3 {
+                        let info = String(trimmed.dropFirst(count)).trimmingCharacters(in: .whitespaces)
+                        // For backtick fences, info string cannot contain backticks (CommonMark)
+                        if firstChar == "~" || !info.contains("`") {
+                            flushProse()
+                            activeFenceChar = firstChar
+                            activeFenceLen = count
+                            let langToken = info.split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
+                            activeLanguage = (langToken?.isEmpty == false) ? langToken : nil
+                            continue
+                        }
+                    }
+                }
+                proseLines.append(line)
+            }
+        }
+
+        if activeFenceChar != nil {
+            segments.append(.codeBlock(language: activeLanguage, code: codeLines.joined(separator: "\n")))
+        } else {
+            flushProse()
+        }
+        return segments
+    }
+}
+
+private struct CopyIconButton: View {
+    let textToCopy: String
+    var label: String? = nil
+    var tooltip: String = "Copy to clipboard"
+
+    @State private var copied: Bool = false
+
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(textToCopy, forType: .string)
+            copied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                copied = false
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 10, weight: .medium))
+                if let label {
+                    Text(copied ? "Copied" : label)
+                        .font(.caption2)
+                } else if copied {
+                    Text("Copied")
+                        .font(.caption2)
+                }
+            }
+            .foregroundStyle(copied ? Color.green : Color.secondary)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 3)
+            .background(Color.primary.opacity(copied ? 0.08 : 0.04))
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+        }
+        .buttonStyle(.plain)
+        .help(copied ? "Copied!" : tooltip)
+    }
+}
+
+private struct MarkdownCodeBlockView: View {
+    let language: String?
+    let code: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text((language?.isEmpty == false ? language! : "text").lowercased())
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Color.secondary)
+                Spacer()
+                CopyIconButton(
+                    textToCopy: code,
+                    label: "Copy",
+                    tooltip: "Copy block"
+                )
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(0.05))
+
+            Divider()
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code)
+                    .font(.system(size: 12, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(Color.secondary.opacity(0.22), lineWidth: 1)
+        )
+    }
+}
+
+private struct MarkdownContentView: View {
+    let text: String
+
+    var body: some View {
+        let segments = MarkdownSegmentParser.parse(text)
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                switch segment {
+                case .prose(let prose):
+                    Text(LocalizedStringKey(prose))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                case .codeBlock(let lang, let code):
+                    MarkdownCodeBlockView(language: lang, code: code)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 // MARK: - Conversation Entries
 
 struct EntryRowView: View {
     let entry: ChatEntry
     let showThinking: Bool
+    var canRewind: Bool = false
+    var onRewind: ((_ includeMessage: Bool, _ restoreFiles: Bool) -> Void)? = nil
+
+    @State private var isHovered: Bool = false
+
+    @ViewBuilder
+    private func messageActionBar(isUser: Bool) -> some View {
+        HStack(spacing: 4) {
+            if !entry.text.isEmpty {
+                CopyIconButton(
+                    textToCopy: entry.text,
+                    tooltip: isUser ? "Copy message" : "Copy full Markdown response"
+                )
+            }
+
+            if let onRewind {
+                Menu {
+                    Button {
+                        onRewind(!isUser, false)
+                    } label: {
+                        Label(
+                            isUser ? "Rewind to this prompt (edit & resend)" : "Rewind conversation to here",
+                            systemImage: "arrow.uturn.backward"
+                        )
+                    }
+                    Button {
+                        onRewind(!isUser, true)
+                    } label: {
+                        Label("Rewind conversation & restore edited files", systemImage: "clock.arrow.circlepath")
+                    }
+                } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(canRewind ? Color.secondary : Color.secondary.opacity(0.35))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 3)
+                        .background(Color.primary.opacity(0.04))
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .disabled(!canRewind)
+                .help(isUser ? "Rewind to this prompt" : "Rewind conversation to this response")
+            }
+        }
+        .opacity(isHovered ? 1.0 : 0.45)
+    }
 
     var body: some View {
         switch entry.kind {
@@ -235,6 +466,8 @@ struct EntryRowView: View {
                         .padding(.vertical, 1)
                         .background(Color.blue.opacity(0.15))
                         .clipShape(Capsule())
+                    Spacer()
+                    messageActionBar(isUser: true)
                 }
                 if !attachments.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -264,6 +497,7 @@ struct EntryRowView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.blue.opacity(0.06))
             .clipShape(RoundedRectangle(cornerRadius: 8))
+            .onHover { hovering in isHovered = hovering }
 
         case .assistant(let model, let thinking):
             VStack(alignment: .leading, spacing: 6) {
@@ -273,6 +507,8 @@ struct EntryRowView: View {
                     if let model {
                         Text(model).font(.caption2).foregroundStyle(.secondary)
                     }
+                    Spacer()
+                    messageActionBar(isUser: false)
                 }
                 if showThinking, let thinking, !thinking.isEmpty {
                     CollapsibleThinkingBox(
@@ -284,15 +520,14 @@ struct EntryRowView: View {
                     )
                 }
                 if !entry.text.isEmpty {
-                    Text(LocalizedStringKey(entry.text))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    MarkdownContentView(text: entry.text)
                 }
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(nsColor: .controlBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 8))
+            .onHover { hovering in isHovered = hovering }
 
         case .tool(let tool):
             ToolCardView(tool: tool)

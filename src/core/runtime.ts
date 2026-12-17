@@ -522,6 +522,18 @@ export class AnvilRuntime extends EventEmitter {
     this.emitStateChanged();
   }
 
+  rewindToMessage(
+    messageId: string,
+    opts?: { includeMessage?: boolean; restoreFiles?: boolean }
+  ) {
+    const result = this.session.rewindToMessage(messageId, opts);
+    if (result.ok) {
+      this.emit("todos_updated", { todos: this.session.getTodos() });
+      this.emitStateChanged();
+    }
+    return result;
+  }
+
   deleteSession(sessionId: string): boolean {
     const deleted = SessionStore.deleteSession(this.cwd, sessionId);
     if (deleted && this.session.id === sessionId) {

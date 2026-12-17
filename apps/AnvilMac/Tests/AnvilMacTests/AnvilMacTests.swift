@@ -232,4 +232,33 @@ final class AnvilMacTests: XCTestCase {
         let tabDisplay = BrowserTabSummaryItem(id: "tab-9", title: "", url: "http://localhost:3000/app", isLoading: false, errorCount: 0)
         XCTAssertEqual(tabDisplay.displayTitle, "localhost")
     }
+
+    func testMarkdownSegmentParserSplitsProseAndFencedCodeBlocks() {
+        let md = """
+        Here is a summary:
+
+        ```swift
+        let x = 42
+        print(x)
+        ```
+
+        And a nested markdown block:
+
+        ````markdown
+        # Title
+        ```ts
+        const a = 1
+        ```
+        ````
+        """
+        let segments = MarkdownSegmentParser.parse(md)
+        XCTAssertEqual(segments.count, 4)
+        XCTAssertEqual(segments[0], .prose("Here is a summary:\n"))
+        XCTAssertEqual(segments[1], .codeBlock(language: "swift", code: "let x = 42\nprint(x)"))
+        XCTAssertEqual(segments[2], .prose("\nAnd a nested markdown block:\n"))
+        XCTAssertEqual(
+            segments[3],
+            .codeBlock(language: "markdown", code: "# Title\n```ts\nconst a = 1\n```")
+        )
+    }
 }

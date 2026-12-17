@@ -27,6 +27,7 @@ export const RPC_CAPABILITIES = [
   "web_search",
   "browser",
   "model_health",
+  "rewind",
 ] as const;
 
 export type RpcCapability = (typeof RPC_CAPABILITIES)[number];
@@ -278,6 +279,11 @@ export const RPC_PARAM_SCHEMAS = {
   }),
   delete_session: z.object({
     sessionId: z.string().trim().min(1, "sessionId is required"),
+  }),
+  rewind_session: z.object({
+    messageId: z.string().trim().min(1, "messageId is required"),
+    includeMessage: z.boolean().optional(),
+    restoreFiles: z.boolean().optional().default(false),
   }),
   list_models: z.object({
     live: z.boolean().optional().default(true),
