@@ -13,19 +13,51 @@ struct WorkspaceFileNode: Identifiable, Hashable {
 struct RightInspectorView: View {
     @ObservedObject var client: AnvilClient
     let onOpenSettings: (SettingsTab) -> Void
+    @State private var hoveredTab: RightPanelTab? = nil
 
     var body: some View {
         VStack(spacing: 0) {
-            // Top tab header + collapse button
+            // Top icon-only tab header + collapse button
             HStack(spacing: 8) {
-                Picker("Panel", selection: $client.rightPanelTab) {
+                HStack(spacing: 2) {
                     ForEach(RightPanelTab.allCases) { tab in
-                        Label(tab.label, systemImage: tab.icon)
-                            .tag(tab)
+                        let isSelected = client.rightPanelTab == tab
+                        let isHovered = hoveredTab == tab
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.14)) {
+                                client.rightPanelTab = tab
+                            }
+                        } label: {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? Color(nsColor: .labelColor) : Color.secondary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 24)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .fill(
+                                            isSelected
+                                                ? Color(nsColor: .controlBackgroundColor)
+                                                : (isHovered ? Color.primary.opacity(0.05) : Color.clear)
+                                        )
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .stroke(isSelected ? Color.secondary.opacity(0.22) : Color.clear, lineWidth: 0.5)
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(tab.label)
+                        .help("\(tab.label) (\(tab.shortcutHint))")
+                        .onHover { hovering in
+                            hoveredTab = hovering ? tab : (hoveredTab == tab ? nil : hoveredTab)
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                .padding(2)
+                .background(Color.primary.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
 
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) {
@@ -671,7 +703,7 @@ private struct RightMcpTabView: View {
             if filteredServers.isEmpty {
                 VStack(spacing: 10) {
                     Spacer()
-                    Image(systemName: "network")
+                    Image(systemName: "puzzlepiece")
                         .font(.system(size: 28))
                         .foregroundStyle(Color.secondary.opacity(0.6))
                     Text(client.mcpServers.isEmpty ? "No MCP servers configured" : "No matching servers")
