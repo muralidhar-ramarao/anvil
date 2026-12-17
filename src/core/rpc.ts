@@ -518,6 +518,11 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
             text: p.text,
             elements: p.elements as BrowserCommandResult["elements"],
             screenshotPath: p.screenshotPath,
+            screenshotBase64: p.screenshotBase64,
+            screenshotMediaType: p.screenshotMediaType,
+            consoleLogs: p.consoleLogs,
+            tabs: p.tabs,
+            activeTabId: p.activeTabId,
             note: p.note,
             error: p.error,
           });
