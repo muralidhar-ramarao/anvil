@@ -1,6 +1,15 @@
 #!/usr/bin/env node
+import dns from "node:dns";
 import fs from "node:fs";
 import path from "node:path";
+
+// Prefer IPv4 first on macOS/Linux to avoid multi-second IPv6 Happy Eyeballs stalls
+// when calling cloud LLM API endpoints on networks with partial IPv6 routing.
+try {
+  dns.setDefaultResultOrder("ipv4first");
+} catch {
+  // ignore on older Node builds
+}
 import chalk from "chalk";
 import { Command } from "commander";
 import { render } from "ink";
@@ -11,6 +20,7 @@ import { listTrustedWorkspaces, trustWorkspace, untrustWorkspace } from "./secur
 import { SessionStore } from "./session/store.js";
 import { AnvilApp } from "./tui/App.js";
 import type { AnvilConfig } from "./types.js";
+import { APP_VERSION } from "./version.js";
 
 const program = new Command();
 
@@ -19,7 +29,7 @@ program
   .description(
     "Hybrid TypeScript + Rust extensible agentic coding harness with native PTY, hashline edits, universal model routing, full MCP support, Pi-style extensions, and macOS GUI RPC"
   )
-  .version("0.4.0")
+  .version(APP_VERSION)
   .argument("[prompt...]", "Optional initial prompt (runs interactively unless -p/--print is passed)")
   .option("-m, --model <spec>", "Model spec or alias (e.g. anthropic/claude-sonnet-4-5, ollama/qwen2.5-coder:14b, fast)")
   .option("-a, --agent <name>", "Initial agent profile (build, plan, explore, or custom)")

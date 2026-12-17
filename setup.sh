@@ -122,7 +122,7 @@ pkg_hint() {
   esac
 }
 
-echo -e "${C_BOLD}${C_CYAN}⚒ Anvil v0.4.0 — Prerequisite Check & Setup${C_RESET}"
+echo -e "${C_BOLD}${C_CYAN}⚒ Anvil v0.5.0 — Prerequisite Check & Setup${C_RESET}"
 echo -e "${C_DIM}  Platform: ${OS_NAME} (${ARCH_NAME}) • Directory: ${SCRIPT_DIR}${C_RESET}"
 echo ""
 echo -e "${C_BOLD}Checking prerequisites:${C_RESET}"
@@ -560,7 +560,11 @@ if [[ "$OS_NAME" == "Darwin" ]] && [[ -x "$SCRIPT_DIR/apps/AnvilMac/build-app.sh
       else
         echo -e "${C_BOLD}5/${TOTAL_STEPS} Building & installing native macOS app (/Applications/Anvil.app)...${C_RESET}"
       fi
-      "$SCRIPT_DIR/apps/AnvilMac/build-app.sh" --install --cli-script "$CLI_TARGET"
+      BUILD_APP_ARGS=(--install --cli-script "$CLI_TARGET")
+      if [[ "$AUTO_YES" == "true" ]]; then
+        BUILD_APP_ARGS+=(--yes)
+      fi
+      "$SCRIPT_DIR/apps/AnvilMac/build-app.sh" "${BUILD_APP_ARGS[@]}"
     else
       warn "5/${TOTAL_STEPS} Cannot build native Anvil.app (requires macOS 14+ and Xcode Command Line Tools)."
       hint "Install Xcode CLT with: xcode-select --install — then re-run ./setup.sh --mac-app"
@@ -579,7 +583,7 @@ echo -e "${C_BOLD}Verification:${C_RESET}"
 node "$CLI_TARGET" --version
 node "$CLI_TARGET" native
 echo ""
-echo -e "${C_GREEN}${C_BOLD}✅ Anvil v0.4.0 is ready!${C_RESET}"
+echo -e "${C_GREEN}${C_BOLD}✅ Anvil v0.5.0 is ready!${C_RESET}"
 if [[ "$DEV_MODE" == "true" ]]; then
   echo -e "${C_DIM}   Installed in developer mode linked to: $SCRIPT_DIR${C_RESET}"
 else

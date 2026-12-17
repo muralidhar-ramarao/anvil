@@ -8,10 +8,14 @@ fi
 
 INSTALL_TO_APPS=false
 CUSTOM_CLI_SCRIPT=""
+AUTO_YES=false
+NO_RELAUNCH=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --install) INSTALL_TO_APPS=true; shift ;;
     --cli-script) CUSTOM_CLI_SCRIPT="${2:-}"; shift 2 ;;
+    --yes|-y) AUTO_YES=true; shift ;;
+    --no-relaunch) NO_RELAUNCH=true; shift ;;
     *) shift ;;
   esac
 done
@@ -73,9 +77,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <key>CFBundleIdentifier</key>
   <string>dev.anvil.mac</string>
   <key>CFBundleVersion</key>
-  <string>0.4.0</string>
+  <string>0.5.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.4.0</string>
+  <string>0.5.0</string>
   <key>CFBundleExecutable</key>
   <string>AnvilMac</string>
   <key>CFBundleIconFile</key>
@@ -97,10 +101,71 @@ EOF
 echo "✅ Built native macOS bundle: $APP_DIR"
 
 if [[ "$INSTALL_TO_APPS" == "true" ]]; then
+  WAS_RUNNING=false
+  SHOULD_RELAUNCH=false
+
+  quit_running_anvil() {
+    echo "Closing running Anvil.app gracefully..."
+    osascript -e 'tell application "Anvil" to quit' >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+      if ! pgrep -x "AnvilMac" >/dev/null 2>&1; then
+        return 0
+      fi
+      sleep 0.5
+    done
+    if pgrep -x "AnvilMac" >/dev/null 2>&1; then
+      echo "Anvil.app did not exit in time; forcing quit..."
+      pkill -x "AnvilMac" || true
+      sleep 1
+    fi
+  }
+
   if pgrep -x "AnvilMac" >/dev/null 2>&1; then
-    echo "Stopping running Anvil.app for clean in-place upgrade..."
-    osascript -e 'tell application "Anvil" to quit' >/dev/null 2>&1 || pkill -x "AnvilMac" || true
-    sleep 1
+    WAS_RUNNING=true
+    if [[ "$AUTO_YES" == "true" || ! -t 0 ]]; then
+      quit_running_anvil
+      if [[ "$NO_RELAUNCH" != "true" ]]; then
+        SHOULD_RELAUNCH=true
+      fi
+    else
+      echo ""
+      echo "⚠️  Anvil.app is currently running. To apply the update cleanly:"
+      echo "  [1] Quit Anvil, install update, and relaunch automatically (recommended)"
+      echo "  [2] Quit Anvil and install update (do not relaunch)"
+      echo "  [3] Wait — I will close Anvil manually first"
+      echo "  [4] Cancel macOS app update"
+      read -r -p "Choose [1-4] (default: 1): " choice
+      case "${choice:-1}" in
+        1)
+          quit_running_anvil
+          SHOULD_RELAUNCH=true
+          ;;
+        2)
+          quit_running_anvil
+          SHOULD_RELAUNCH=false
+          ;;
+        3)
+          echo "Waiting for Anvil.app to close… (press Ctrl+C to cancel)"
+          while pgrep -x "AnvilMac" >/dev/null 2>&1; do
+            sleep 0.5
+          done
+          echo "Anvil.app closed — continuing update..."
+          read -r -p "Launch updated Anvil.app automatically after install? [Y/n] " relaunch_ans
+          if [[ ! "${relaunch_ans:-y}" =~ ^[Nn]$ ]]; then
+            SHOULD_RELAUNCH=true
+          fi
+          ;;
+        4)
+          echo "Skipped replacing /Applications/Anvil.app."
+          echo "Built bundle is still available at: $APP_DIR"
+          exit 0
+          ;;
+        *)
+          quit_running_anvil
+          SHOULD_RELAUNCH=true
+          ;;
+      esac
+    fi
   fi
 
   TARGET_APP="/Applications/Anvil.app"
@@ -111,7 +176,21 @@ if [[ "$INSTALL_TO_APPS" == "true" ]]; then
   mv "$STAGING_APP" "$TARGET_APP"
   # Touch bundle so macOS Finder/Dock refreshes the icon cache immediately
   touch "$TARGET_APP"
-  echo "✅ Updated $TARGET_APP in place! Launch with: open /Applications/Anvil.app"
+  echo "✅ Updated $TARGET_APP in place!"
+
+  if [[ "$SHOULD_RELAUNCH" == "true" && "$NO_RELAUNCH" != "true" ]]; then
+    echo "🚀 Launching updated Anvil.app..."
+    open "$TARGET_APP"
+  elif [[ "$WAS_RUNNING" == "false" && "$AUTO_YES" == "false" && "$NO_RELAUNCH" != "true" && -t 0 ]]; then
+    read -r -p "Launch updated Anvil.app now? [Y/n] " launch_ans
+    if [[ ! "${launch_ans:-y}" =~ ^[Nn]$ ]]; then
+      open "$TARGET_APP"
+    else
+      echo "Launch anytime with: open $TARGET_APP"
+    fi
+  else
+    echo "Launch with: open $TARGET_APP"
+  fi
 else
   echo "Launch with: open \"$APP_DIR\""
   echo "Or install/update /Applications in place: ./build-app.sh --install"

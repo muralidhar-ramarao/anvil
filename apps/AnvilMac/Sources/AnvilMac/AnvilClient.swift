@@ -17,6 +17,9 @@ final class AnvilClient: ObservableObject {
     @Published var gitBranch: String? = nil
     @Published var sessionId: String = ""
     @Published var activeModel: String = "anthropic/claude-sonnet-4-5"
+    @Published var defaultModel: String = "anthropic/claude-sonnet-4-5"
+    @Published var modelRoles: [String: String] = [:]
+    @Published var fallbackModels: [String] = []
     @Published var effortLevel: EffortLevel = .medium
     @Published var activeMode: String = "build"
     @Published var modes: [ModeSummary] = [
@@ -30,23 +33,66 @@ final class AnvilClient: ObservableObject {
     ]
     @Published var agentsDetailed: [AgentDetail] = []
     @Published var builtinTools: [String] = [
-        "read", "hash_edit", "edit", "write", "bash", "glob", "grep", "ls", "webfetch", "subagent", "todo_read", "todo_write",
+        "read", "hash_edit", "edit", "write", "bash", "glob", "grep", "ls", "webfetch", "web_search", "browser", "subagent", "todo_read", "todo_write",
     ]
+    let browserController = BrowserController()
     @Published var yolo: Bool = false
     @Published var nativeRustActive: Bool = false
     @Published var nativeFeatures: [String] = []
     @Published var mcpServers: [McpServerSummary] = []
+    @Published var providers: [ProviderAuthInfo] = []
+    @Published var plugins: [PluginInfo] = []
+    @Published var skills: [SkillItem] = []
+    @Published var slashCommands: [SlashCommandItem] = [
+        SlashCommandItem(name: "help", usage: "/help", description: "Show all commands and keybindings", source: "builtin"),
+        SlashCommandItem(name: "context", usage: "/context", description: "Visualize context window breakdown", source: "builtin"),
+        SlashCommandItem(name: "compact", usage: "/compact [focus]", description: "Compact conversation context", source: "builtin"),
+        SlashCommandItem(name: "clear", usage: "/clear", description: "Clear conversation context and start fresh (/clear screen for display only)", source: "builtin"),
+        SlashCommandItem(name: "status", usage: "/status", description: "Show full session, model, MCP, and token status", source: "builtin"),
+        SlashCommandItem(name: "model", usage: "/model [provider/model]", description: "Switch active model", source: "builtin"),
+        SlashCommandItem(name: "mode", usage: "/mode [build|plan|explore]", description: "Switch execution mode", source: "builtin"),
+        SlashCommandItem(name: "agent", usage: "/agent [default|<custom>]", description: "Switch active agent profile", source: "builtin"),
+        SlashCommandItem(name: "skills", usage: "/skills", description: "List available portable SKILL.md skills", source: "builtin"),
+        SlashCommandItem(name: "mcp", usage: "/mcp [reload|resources|prompts]", description: "Inspect or reload MCP servers", source: "builtin"),
+        SlashCommandItem(name: "diff", usage: "/diff", description: "Show git status and diff stat", source: "builtin"),
+        SlashCommandItem(name: "undo", usage: "/undo", description: "Revert file edits from the last turn checkpoint", source: "builtin"),
+        SlashCommandItem(name: "redo", usage: "/redo", description: "Reapply undone file edits", source: "builtin"),
+        SlashCommandItem(name: "new", usage: "/new", description: "Start a fresh session", source: "builtin"),
+    ]
     @Published var sessions: [SessionItem] = []
     @Published var discoveredModels: [DiscoveredModel] = []
     @Published var contextStats: ContextStats = ContextStats()
     @Published var usageStats: UsageStats = UsageStats()
-    @Published var tokensPerSec: Int = 0
+    /// Isolated `@Observable` live-stream store so 60–100 Hz token deltas only redraw `LiveStreamView`.
+    let streamState = LiveStreamState()
+
+    // Right Inspector & Settings window shared state
+    @Published var rightPanelVisible: Bool = UserDefaults.standard.bool(forKey: "anvil.rightPanelVisible.v1") {
+        didSet {
+            UserDefaults.standard.set(rightPanelVisible, forKey: "anvil.rightPanelVisible.v1")
+        }
+    }
+    @Published var rightPanelTab: RightPanelTab = .files
+    @Published var selectedSettingsTab: SettingsTab = .providers
+    @Published var pendingComposerInsertion: String? = nil
+    @Published var workspaceFilesVersion: Int = 0
+    @Published var providerAuthNotice: String? = nil
+    @Published var authStorageLabel: String = "AES-256-GCM Encrypted Vault • macOS Keychain"
+    @Published var authStorageEncrypted: Bool = true
+    @Published var appUpdateInstalledOnDisk: Bool = false
+    @Published var modelHealthStatus: String = "unknown" // "unknown" | "checking" | "ready" | "unauthenticated" | "not_found" | "unreachable" | "error"
+    @Published var modelHealthMessage: String = ""
+    @Published var modelHealthLatencyMs: Int? = nil
+    @Published var latencySummary: LatencySummary = LatencySummary()
+
+    private var launchBundleMtime: Date? = nil
+    private var updateWatchTimer: Timer? = nil
+    private var pendingImmediateMessage: QueuedMessage? = nil
 
     @Published var entries: [ChatEntry] = []
+    @Published var taskSteps: [TaskStepItem] = []
     @Published var pendingAttachments: [ComposerAttachment] = []
-    @Published var streamingText: String = ""
-    @Published var streamingThinking: String = ""
-    @Published var runningTools: [ToolExecution] = []
+    @Published var queuedMessages: [QueuedMessage] = []
     @Published var isConnected: Bool = false
     @Published var isBusy: Bool = false
     @Published var statusActivity: String? = nil
@@ -73,6 +119,42 @@ final class AnvilClient: ObservableObject {
         } else {
             ensureProjectTracked(normalized)
         }
+        startBundleUpdateWatcher()
+    }
+
+    deinit {
+        updateWatchTimer?.invalidate()
+    }
+
+    // MARK: - In-App Update Detection & Relaunch
+
+    private func startBundleUpdateWatcher() {
+        guard Bundle.main.bundleURL.pathExtension == "app",
+              let execURL = Bundle.main.executableURL else { return }
+        launchBundleMtime = Self.fileModificationDate(execURL.path)
+        updateWatchTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let initial = self.launchBundleMtime else { return }
+                let current = Self.fileModificationDate(execURL.path)
+                if let current, abs(current.timeIntervalSince(initial)) > 1.0 {
+                    self.appUpdateInstalledOnDisk = true
+                }
+            }
+        }
+    }
+
+    private static func fileModificationDate(_ path: String) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+    }
+
+    func relaunchApp() {
+        let bundlePath = Bundle.main.bundleURL.path
+        disconnect()
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = ["-c", "sleep 0.4; /usr/bin/open -n \"$1\"", "_", bundlePath]
+        try? proc.run()
+        NSApp.terminate(nil)
     }
 
     // MARK: - Project Management
@@ -88,6 +170,8 @@ final class AnvilClient: ObservableObject {
         }
         entries.removeAll()
         pendingAttachments.removeAll()
+        queuedMessages.removeAll()
+        pendingImmediateMessage = nil
         gitBranch = nil
         sessions = []
         mcpServers = []
@@ -177,7 +261,7 @@ final class AnvilClient: ObservableObject {
         stderrBuffer = ""
         statusActivity = "Starting Anvil engine..."
 
-        guard let launch = resolveAnvilExecutable() else {
+        guard let launch = AnvilExecutableLocator.resolve() else {
             connectionError = "Could not locate `anvil` or `node dist/cli.js`. Run `./setup.sh` in your anvil folder first."
             statusActivity = nil
             return
@@ -188,26 +272,11 @@ final class AnvilClient: ObservableObject {
         proc.arguments = launch.arguments + ["rpc", "--cwd", workspacePath, "--continue"]
         proc.currentDirectoryURL = URL(fileURLWithPath: workspacePath)
 
-        // Enrich PATH for macOS .app bundles (embedded node dir, Homebrew, nvm, volta, mise, asdf, cargo)
         var env = ProcessInfo.processInfo.environment
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        var extraDirs: [String] = []
-        let execDir = URL(fileURLWithPath: launch.executable).deletingLastPathComponent().path
-        if !execDir.isEmpty && execDir != "/usr/bin" {
-            extraDirs.append(execDir)
-        }
-        extraDirs.append(contentsOf: [
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-            "\(home)/.cargo/bin",
-            "\(home)/.volta/bin",
-            "\(home)/.fnm/current/bin",
-            "\(home)/.local/share/mise/shims",
-            "\(home)/.asdf/shims",
-            "\(home)/.npm-global/bin",
-            "\(home)/.local/bin",
-        ])
-        env["PATH"] = "\(extraDirs.joined(separator: ":")):\(env["PATH"] ?? "/usr/bin:/bin")"
+        env["PATH"] = AnvilExecutableLocator.buildEnrichedPATH(
+            launchExecutable: launch.executable,
+            baseEnvironment: env
+        )
         proc.environment = env
 
         let inPipe = Pipe()
@@ -310,10 +379,9 @@ final class AnvilClient: ObservableObject {
         isBusy = false
         statusActivity = nil
         pendingPermission = nil
-        streamingText = ""
-        streamingThinking = ""
-        runningTools = []
-        tokensPerSec = 0
+        streamState.reset()
+        queuedMessages.removeAll()
+        pendingImmediateMessage = nil
     }
 
     // MARK: - Attachments / Uploads
@@ -454,12 +522,18 @@ final class AnvilClient: ObservableObject {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isConnected, (!trimmed.isEmpty || !pendingAttachments.isEmpty) else { return }
 
+        // Lightweight read-only slash commands can execute concurrently even while busy
         if trimmed.hasPrefix("/") && pendingAttachments.isEmpty {
-            if trimmed.lowercased().hasPrefix("/compact") {
+            let lower = trimmed.lowercased()
+            if lower.hasPrefix("/compact") {
+                if isBusy {
+                    enqueueMessage(text: trimmed, attachments: [])
+                    return
+                }
                 statusActivity = "Compacting conversation..."
-            } else if trimmed.lowercased().hasPrefix("/reload") {
+            } else if lower.hasPrefix("/reload") {
                 statusActivity = "Reloading extensions..."
-            } else if trimmed.lowercased().hasPrefix("/mcp reload") {
+            } else if lower.hasPrefix("/mcp reload") {
                 statusActivity = "Reloading MCP servers..."
             }
             sendRpc(method: "command", params: ["input": trimmed])
@@ -469,6 +543,70 @@ final class AnvilClient: ObservableObject {
         let attached = pendingAttachments
         pendingAttachments.removeAll()
 
+        if isBusy {
+            enqueueMessage(text: trimmed, attachments: attached)
+            return
+        }
+
+        dispatchPrompt(text: trimmed, attachments: attached)
+    }
+
+    func enqueueMessage(text: String, attachments: [ComposerAttachment] = []) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return }
+        queuedMessages.append(QueuedMessage(
+            id: UUID().uuidString,
+            text: trimmed,
+            attachments: attachments,
+            createdAt: Date()
+        ))
+    }
+
+    func updateQueuedMessage(id: String, text: String) {
+        guard let idx = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty && queuedMessages[idx].attachments.isEmpty {
+            queuedMessages.remove(at: idx)
+        } else {
+            queuedMessages[idx].text = trimmed
+        }
+    }
+
+    func removeQueuedMessage(id: String) {
+        queuedMessages.removeAll { $0.id == id }
+    }
+
+    func moveQueuedMessageUp(id: String) {
+        guard let idx = queuedMessages.firstIndex(where: { $0.id == id }), idx > 0 else { return }
+        queuedMessages.swapAt(idx, idx - 1)
+    }
+
+    func clearQueue() {
+        queuedMessages.removeAll()
+        pendingImmediateMessage = nil
+    }
+
+    func sendQueuedNow(id: String) {
+        guard isConnected, let idx = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
+        let item = queuedMessages.remove(at: idx)
+        if isBusy {
+            pendingImmediateMessage = item
+            statusActivity = "Interrupting current turn to send queued message..."
+            abort()
+        } else {
+            dispatchQueuedItem(item)
+        }
+    }
+
+    private func dispatchQueuedItem(_ item: QueuedMessage) {
+        if item.text.hasPrefix("/") && item.attachments.isEmpty {
+            sendUserInput(item.text)
+        } else {
+            dispatchPrompt(text: item.text, attachments: item.attachments)
+        }
+    }
+
+    private func dispatchPrompt(text trimmed: String, attachments attached: [ComposerAttachment]) {
         let displayText = trimmed.isEmpty
             ? "Inspect attached file\(attached.count == 1 ? "" : "s")"
             : trimmed
@@ -480,9 +618,7 @@ final class AnvilClient: ObservableObject {
             timestamp: Date()
         ))
         isBusy = true
-        streamingText = ""
-        streamingThinking = ""
-        runningTools = []
+        streamState.beginTurn()
 
         var rpcAttachments: [[String: Any]] = []
         for att in attached {
@@ -536,7 +672,33 @@ final class AnvilClient: ObservableObject {
     func selectModel(_ spec: String) {
         guard isConnected else { return }
         statusActivity = "Switching model..."
-        sendRpc(method: "set_model", params: ["model": spec])
+        sendRpc(method: "set_model", params: ["model": spec]) { [weak self] obj in
+            if (obj["ok"] as? Bool) == true {
+                let isOllama = spec.hasPrefix("ollama/")
+                self?.checkModelHealth(model: spec, warmUp: isOllama)
+            }
+        }
+    }
+
+    func checkModelHealth(model: String? = nil, warmUp: Bool = false) {
+        guard isConnected else { return }
+        modelHealthStatus = "checking"
+        modelHealthMessage = warmUp ? "Warming up model..." : "Checking model availability..."
+        var params: [String: Any] = ["warmUp": warmUp]
+        if let model, !model.isEmpty {
+            params["model"] = model
+        }
+        sendRpc(method: "check_model_health", params: params) { [weak self] obj in
+            guard let self else { return }
+            if let ok = obj["ok"] as? Bool, ok, let res = obj["result"] as? [String: Any] {
+                self.modelHealthStatus = (res["status"] as? String) ?? "error"
+                self.modelHealthMessage = (res["message"] as? String) ?? ""
+                self.modelHealthLatencyMs = res["latencyMs"] as? Int
+            } else {
+                self.modelHealthStatus = "error"
+                self.modelHealthMessage = (obj["error"] as? String) ?? "Health check failed"
+            }
+        }
     }
 
     func selectEffort(_ level: EffortLevel) {
@@ -563,18 +725,383 @@ final class AnvilClient: ObservableObject {
         sendRpc(method: "set_yolo", params: ["enabled": enabled])
     }
 
-    func switchSession(_ sessionId: String?) {
+    func switchSession(_ sessionId: String?, overrideModel: String? = nil) {
         guard isConnected else { return }
         entries.removeAll()
         pendingAttachments.removeAll()
-        streamingText = ""
-        streamingThinking = ""
-        runningTools = []
+        queuedMessages.removeAll()
+        pendingImmediateMessage = nil
+        streamState.reset()
+        var params: [String: Any] = [:]
         if let sid = sessionId {
-            sendRpc(method: "switch_session", params: ["sessionId": sid])
-        } else {
-            sendRpc(method: "switch_session")
+            params["sessionId"] = sid
         }
+        if let overrideModel, !overrideModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            params["overrideModel"] = overrideModel
+        }
+        sendRpc(method: "switch_session", params: params)
+    }
+
+    func openRightPanel(_ tab: RightPanelTab) {
+        rightPanelTab = tab
+        rightPanelVisible = true
+    }
+
+    func toggleRightPanel() {
+        rightPanelVisible.toggle()
+    }
+
+    func insertIntoComposer(_ text: String) {
+        pendingComposerInsertion = text
+    }
+
+    // MARK: - v0.5 Providers, Models, Plugins & Skills
+
+    func refreshProviders() {
+        guard isConnected else { return }
+        sendRpc(method: "get_providers") { [weak self] obj in
+            if let ok = obj["ok"] as? Bool, ok,
+               let res = obj["result"] as? [String: Any] {
+                if let raw = res["providers"] as? [[String: Any]] {
+                    self?.parseProviders(raw)
+                }
+                if let storage = res["authStorage"] as? [String: Any] {
+                    self?.parseAuthStorage(storage)
+                }
+            }
+        }
+    }
+
+    func startProviderSafariAuth(
+        providerId: String,
+        clientId: String? = nil,
+        clientSecret: String? = nil,
+        completion: @escaping (Result<ProviderAuthFlowStart, Error>) -> Void
+    ) {
+        guard isConnected else {
+            completion(.failure(NSError(domain: "Anvil", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not connected to Anvil RPC."])))
+            return
+        }
+        var params: [String: Any] = ["providerId": providerId]
+        if let clientId, !clientId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            params["clientId"] = clientId.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let clientSecret, !clientSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            params["clientSecret"] = clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        sendRpc(method: "start_provider_auth", params: params) { obj in
+            if let ok = obj["ok"] as? Bool, ok, let res = obj["result"] as? [String: Any],
+               let flowId = res["flowId"] as? String,
+               let authUrl = res["authUrl"] as? String {
+                let start = ProviderAuthFlowStart(
+                    flowId: flowId,
+                    providerId: (res["providerId"] as? String) ?? providerId,
+                    mode: (res["mode"] as? String) ?? "guided_api_key",
+                    authUrl: authUrl,
+                    userCode: res["userCode"] as? String,
+                    message: (res["message"] as? String) ?? ""
+                )
+                if let url = URL(string: authUrl) {
+                    NSWorkspace.shared.open(url)
+                }
+                completion(.success(start))
+            } else {
+                let err = (obj["error"] as? String) ?? "Failed to start provider authorization"
+                completion(.failure(NSError(domain: "Anvil", code: 10, userInfo: [NSLocalizedDescriptionKey: err])))
+            }
+        }
+    }
+
+    func cancelProviderAuth(flowId: String? = nil) {
+        guard isConnected else { return }
+        var params: [String: Any] = [:]
+        if let flowId { params["flowId"] = flowId }
+        sendRpc(method: "cancel_provider_auth", params: params)
+    }
+
+    func setProviderApiKey(
+        providerId: String,
+        apiKey: String,
+        accountLabel: String? = nil,
+        verify: Bool = true,
+        completion: @escaping (Result<ProviderTestResult?, Error>) -> Void
+    ) {
+        guard isConnected else {
+            completion(.failure(NSError(domain: "Anvil", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not connected to Anvil RPC."])))
+            return
+        }
+        var params: [String: Any] = [
+            "providerId": providerId,
+            "apiKey": apiKey,
+            "verify": verify,
+        ]
+        if let accountLabel, !accountLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            params["accountLabel"] = accountLabel
+        }
+        sendRpc(method: "set_provider_key", params: params) { [weak self] obj in
+            if let ok = obj["ok"] as? Bool, ok, let res = obj["result"] as? [String: Any] {
+                if let raw = res["providers"] as? [[String: Any]] {
+                    self?.parseProviders(raw)
+                }
+                self?.refreshModels()
+                var testRes: ProviderTestResult? = nil
+                if let tr = res["testResult"] as? [String: Any] {
+                    testRes = ProviderTestResult(
+                        ok: (tr["ok"] as? Bool) ?? false,
+                        latencyMs: (tr["latencyMs"] as? Int) ?? 0,
+                        modelCount: tr["modelCount"] as? Int,
+                        error: tr["error"] as? String
+                    )
+                }
+                completion(.success(testRes))
+            } else {
+                let err = (obj["error"] as? String) ?? "Failed to save provider key"
+                completion(.failure(NSError(domain: "Anvil", code: 11, userInfo: [NSLocalizedDescriptionKey: err])))
+            }
+        }
+    }
+
+    func logoutProvider(_ providerId: String, completion: (() -> Void)? = nil) {
+        guard isConnected else { return }
+        sendRpc(method: "logout_provider", params: ["providerId": providerId]) { [weak self] obj in
+            if let res = obj["result"] as? [String: Any],
+               let raw = res["providers"] as? [[String: Any]] {
+                self?.parseProviders(raw)
+            }
+            self?.refreshModels()
+            completion?()
+        }
+    }
+
+    func testProvider(_ providerId: String, completion: @escaping (ProviderTestResult) -> Void) {
+        guard isConnected else {
+            completion(ProviderTestResult(ok: false, latencyMs: 0, modelCount: nil, error: "Not connected to Anvil RPC."))
+            return
+        }
+        sendRpc(method: "test_provider", params: ["providerId": providerId]) { obj in
+            if let ok = obj["ok"] as? Bool, ok, let res = obj["result"] as? [String: Any] {
+                completion(ProviderTestResult(
+                    ok: (res["ok"] as? Bool) ?? false,
+                    latencyMs: (res["latencyMs"] as? Int) ?? 0,
+                    modelCount: res["modelCount"] as? Int,
+                    error: res["error"] as? String
+                ))
+            } else {
+                completion(ProviderTestResult(
+                    ok: false,
+                    latencyMs: 0,
+                    modelCount: nil,
+                    error: (obj["error"] as? String) ?? "Connection test failed"
+                ))
+            }
+        }
+    }
+
+    func saveProviderConfig(
+        providerId: String,
+        name: String? = nil,
+        api: String? = nil,
+        baseUrl: String? = nil,
+        defaultModel: String? = nil,
+        enabled: Bool? = nil,
+        customModels: [String: [String: Any]]? = nil,
+        completion: ((Result<Void, Error>) -> Void)? = nil
+    ) {
+        guard isConnected else {
+            completion?(.failure(NSError(domain: "Anvil", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not connected to Anvil RPC."])))
+            return
+        }
+        var params: [String: Any] = ["providerId": providerId]
+        if let name { params["name"] = name }
+        if let api { params["api"] = api }
+        if let baseUrl { params["baseUrl"] = baseUrl }
+        if let defaultModel { params["defaultModel"] = defaultModel }
+        if let enabled { params["enabled"] = enabled }
+        if let customModels { params["customModels"] = customModels }
+        sendRpc(method: "save_provider_config", params: params) { [weak self] obj in
+            if let ok = obj["ok"] as? Bool, ok {
+                if let res = obj["result"] as? [String: Any],
+                   let raw = res["providers"] as? [[String: Any]] {
+                    self?.parseProviders(raw)
+                }
+                self?.refreshModels()
+                completion?(.success(()))
+            } else {
+                let err = (obj["error"] as? String) ?? "Failed to save provider settings"
+                completion?(.failure(NSError(domain: "Anvil", code: 12, userInfo: [NSLocalizedDescriptionKey: err])))
+            }
+        }
+    }
+
+    func deleteCustomProvider(_ providerId: String, completion: ((Result<Void, Error>) -> Void)? = nil) {
+        guard isConnected else { return }
+        sendRpc(method: "delete_custom_provider", params: ["providerId": providerId]) { [weak self] obj in
+            if let ok = obj["ok"] as? Bool, ok {
+                if let res = obj["result"] as? [String: Any],
+                   let raw = res["providers"] as? [[String: Any]] {
+                    self?.parseProviders(raw)
+                }
+                self?.refreshModels()
+                completion?(.success(()))
+            } else {
+                let err = (obj["error"] as? String) ?? "Failed to delete provider"
+                completion?(.failure(NSError(domain: "Anvil", code: 13, userInfo: [NSLocalizedDescriptionKey: err])))
+            }
+        }
+    }
+
+    func saveModelsConfig(
+        defaultModel: String?,
+        roles: [String: String]?,
+        fallbacks: [String]?,
+        completion: ((Result<Void, Error>) -> Void)? = nil
+    ) {
+        guard isConnected else {
+            completion?(.failure(NSError(domain: "Anvil", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not connected to Anvil RPC."])))
+            return
+        }
+        var params: [String: Any] = [:]
+        if let defaultModel, !defaultModel.isEmpty { params["defaultModel"] = defaultModel }
+        if let roles { params["roles"] = roles }
+        if let fallbacks { params["fallbacks"] = fallbacks }
+        sendRpc(method: "save_models_config", params: params) { obj in
+            if let ok = obj["ok"] as? Bool, ok {
+                completion?(.success(()))
+            } else {
+                let err = (obj["error"] as? String) ?? "Failed to save model config"
+                completion?(.failure(NSError(domain: "Anvil", code: 14, userInfo: [NSLocalizedDescriptionKey: err])))
+            }
+        }
+    }
+
+    func setPluginEnabled(_ name: String, enabled: Bool) {
+        guard isConnected else { return }
+        sendRpc(method: "set_plugin_enabled", params: ["name": name, "enabled": enabled])
+    }
+
+    func installPlugin(from sourcePath: String, scope: ConfigScope, completion: @escaping (Result<String, Error>) -> Void) {
+        guard isConnected else {
+            completion(.failure(NSError(domain: "Anvil", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not connected to Anvil RPC."])))
+            return
+        }
+        sendRpc(method: "install_plugin", params: ["sourcePath": sourcePath, "scope": scope.rawValue]) { obj in
+            if let ok = obj["ok"] as? Bool, ok, let res = obj["result"] as? [String: Any] {
+                completion(.success((res["filePath"] as? String) ?? ""))
+            } else {
+                let err = (obj["error"] as? String) ?? "Failed to install plugin"
+                completion(.failure(NSError(domain: "Anvil", code: 15, userInfo: [NSLocalizedDescriptionKey: err])))
+            }
+        }
+    }
+
+    func createPlugin(name: String, scope: ConfigScope, completion: @escaping (Result<String, Error>) -> Void) {
+        guard isConnected else {
+            completion(.failure(NSError(domain: "Anvil", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not connected to Anvil RPC."])))
+            return
+        }
+        sendRpc(method: "create_plugin", params: ["name": name, "scope": scope.rawValue]) { obj in
+            if let ok = obj["ok"] as? Bool, ok, let res = obj["result"] as? [String: Any] {
+                completion(.success((res["filePath"] as? String) ?? ""))
+            } else {
+                let err = (obj["error"] as? String) ?? "Failed to create plugin"
+                completion(.failure(NSError(domain: "Anvil", code: 16, userInfo: [NSLocalizedDescriptionKey: err])))
+            }
+        }
+    }
+
+    func deletePlugin(filePath: String) {
+        guard isConnected else { return }
+        sendRpc(method: "delete_plugin", params: ["filePath": filePath])
+    }
+
+    func reloadPlugins() {
+        guard isConnected else { return }
+        sendRpc(method: "reload_plugins")
+    }
+
+    func trustCurrentWorkspace(completion: ((Bool) -> Void)? = nil) {
+        guard isConnected else {
+            completion?(false)
+            return
+        }
+        sendRpc(method: "trust_workspace") { obj in
+            completion?((obj["ok"] as? Bool) == true)
+        }
+    }
+
+    func saveSkill(
+        name: String,
+        slug: String? = nil,
+        description: String,
+        instructions: String,
+        tags: [String],
+        scope: ConfigScope,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
+        guard isConnected else {
+            completion(.failure(NSError(domain: "Anvil", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not connected to Anvil RPC."])))
+            return
+        }
+        var params: [String: Any] = [
+            "name": name,
+            "description": description,
+            "instructions": instructions,
+            "tags": tags,
+            "scope": scope.rawValue,
+        ]
+        if let slug, !slug.isEmpty { params["slug"] = slug }
+        sendRpc(method: "save_skill", params: params) { obj in
+            if let ok = obj["ok"] as? Bool, ok {
+                completion(.success(()))
+            } else {
+                let err = (obj["error"] as? String) ?? "Failed to save skill"
+                completion(.failure(NSError(domain: "Anvil", code: 17, userInfo: [NSLocalizedDescriptionKey: err])))
+            }
+        }
+    }
+
+    func importSkill(markdown: String, fallbackName: String? = nil, scope: ConfigScope, completion: @escaping (Result<Void, Error>) -> Void) {
+        guard isConnected else {
+            completion(.failure(NSError(domain: "Anvil", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not connected to Anvil RPC."])))
+            return
+        }
+        var params: [String: Any] = ["markdown": markdown, "scope": scope.rawValue]
+        if let fallbackName, !fallbackName.isEmpty { params["fallbackName"] = fallbackName }
+        sendRpc(method: "import_skill", params: params) { obj in
+            if let ok = obj["ok"] as? Bool, ok {
+                completion(.success(()))
+            } else {
+                let err = (obj["error"] as? String) ?? "Failed to import skill"
+                completion(.failure(NSError(domain: "Anvil", code: 18, userInfo: [NSLocalizedDescriptionKey: err])))
+            }
+        }
+    }
+
+    func exportSkill(slug: String, completion: @escaping (Result<String, Error>) -> Void) {
+        guard isConnected else {
+            completion(.failure(NSError(domain: "Anvil", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not connected to Anvil RPC."])))
+            return
+        }
+        sendRpc(method: "export_skill", params: ["slug": slug]) { obj in
+            if let ok = obj["ok"] as? Bool, ok,
+               let res = obj["result"] as? [String: Any],
+               let md = res["markdown"] as? String {
+                completion(.success(md))
+            } else {
+                let err = (obj["error"] as? String) ?? "Failed to export skill"
+                completion(.failure(NSError(domain: "Anvil", code: 19, userInfo: [NSLocalizedDescriptionKey: err])))
+            }
+        }
+    }
+
+    func deleteSkill(slug: String, scope: ConfigScope) {
+        guard isConnected else { return }
+        sendRpc(method: "delete_skill", params: ["slug": slug, "scope": scope.rawValue])
+    }
+
+    func setSkillEnabled(slug: String, enabled: Bool) {
+        guard isConnected else { return }
+        sendRpc(method: "set_skill_enabled", params: ["slug": slug, "enabled": enabled])
     }
 
     func deleteSession(_ sessionId: String) {
@@ -872,28 +1399,39 @@ final class AnvilClient: ObservableObject {
             if let res = obj["result"] as? [String: Any] {
                 let actionStr = res["action"] as? String
                 let hydrateNow = shouldHydrate || actionStr == "hydrate_session"
-                if let output = res["output"] as? String, !output.isEmpty {
-                    appendEntry(ChatEntry(id: UUID().uuidString, kind: .notice(level: "info"), text: output, timestamp: Date()))
-                }
                 if actionStr == "clear" {
                     entries.removeAll()
+                    taskSteps.removeAll()
+                    queuedMessages.removeAll()
+                    pendingImmediateMessage = nil
+                    streamState.reset()
                 }
                 if let snap = res["snapshot"] as? [String: Any] {
                     applySnapshot(snap, hydrateMessages: hydrateNow)
                 } else if res["sessionId"] != nil {
                     applySnapshot(res, hydrateMessages: hydrateNow)
                 }
-                if let models = res["models"] as? [[String: Any]] {
-                    discoveredModels = models.compactMap { m in
-                        guard let provider = m["provider"] as? String,
-                              let id = m["id"] as? String else { return nil }
-                        return DiscoveredModel(
-                            provider: provider,
-                            modelId: id,
-                            name: (m["name"] as? String) ?? id,
-                            contextWindow: (m["contextWindow"] as? Int) ?? 128_000,
-                            supportsThinking: (m["supportsThinking"] as? Bool) ?? false
-                        )
+                if actionStr != "clear", let output = res["output"] as? String, !output.isEmpty {
+                    appendEntry(ChatEntry(id: UUID().uuidString, kind: .notice(level: "info"), text: output, timestamp: Date()))
+                }
+                if let rawModels = res["models"],
+                   let decoded = WireDecoder.decode([DiscoveredModelDTO].self, from: rawModels) {
+                    discoveredModels = decoded.map { $0.toDomain() }
+                    // If this is a fresh empty session whose active model is not in any connected provider's live catalog,
+                    // automatically pick the first live model so the user can chat immediately after signing in.
+                    if entries.isEmpty,
+                       !isBusy,
+                       !discoveredModels.isEmpty,
+                       !discoveredModels.contains(where: { $0.id == activeModel }) {
+                        let activeProv = String(activeModel.split(separator: "/").first ?? "")
+                        let activeProvConnected = providers.first(where: { $0.providerId == activeProv })?.connected ?? false
+                        if !activeProvConnected, let firstLive = discoveredModels.first {
+                            selectModel(firstLive.id)
+                        } else {
+                            checkModelHealth(warmUp: false)
+                        }
+                    } else if modelHealthStatus == "unknown" {
+                        checkModelHealth(warmUp: false)
                     }
                 }
             }
@@ -920,17 +1458,32 @@ final class AnvilClient: ObservableObject {
 
         case "text_delta":
             if let chunk = data["text"] as? String {
-                streamingText.append(chunk)
+                streamState.text.append(chunk)
             }
 
         case "thinking_delta":
             if let chunk = data["thinking"] as? String {
-                streamingThinking.append(chunk)
+                streamState.thinking.append(chunk)
             }
 
         case "stream_metrics":
             if let tps = data["tokensPerSec"] as? Int {
-                tokensPerSec = tps
+                streamState.tokensPerSec = tps
+            }
+            if let pre = data["preflightMs"] as? Int {
+                streamState.preflightMs = pre
+            }
+            if let http = data["httpHeadersMs"] as? Int {
+                streamState.httpHeadersMs = http
+            }
+            if let ttft = data["ttftMs"] as? Int {
+                streamState.ttftMs = ttft
+            }
+            if let firstText = data["firstTextMs"] as? Int {
+                streamState.firstTextMs = firstText
+            }
+            if let elapsed = data["elapsedMs"] as? Int {
+                streamState.elapsedMs = elapsed
             }
 
         case "tool_start":
@@ -943,17 +1496,17 @@ final class AnvilClient: ObservableObject {
                 diff: nil,
                 durationMs: nil
             )
-            runningTools.append(tool)
+            streamState.runningTools.append(tool)
 
         case "tool_progress":
             if let id = data["id"] as? String, let chunk = data["chunk"] as? String,
-               let idx = runningTools.firstIndex(where: { $0.id == id }) {
-                runningTools[idx].output = String((runningTools[idx].output + chunk).suffix(4000))
+               let idx = streamState.runningTools.firstIndex(where: { $0.id == id }) {
+                streamState.runningTools[idx].output = String((streamState.runningTools[idx].output + chunk).suffix(4000))
             }
 
         case "tool_end":
             let id = (data["id"] as? String) ?? UUID().uuidString
-            runningTools.removeAll(where: { $0.id == id })
+            streamState.runningTools.removeAll(where: { $0.id == id })
             let resObj = data["result"] as? [String: Any] ?? [:]
             let isError = (resObj["isError"] as? Bool) ?? false
             let denied = (data["denied"] as? Bool) ?? false
@@ -980,8 +1533,8 @@ final class AnvilClient: ObservableObject {
                     .filter { ($0["type"] as? String) == "thinking" }
                     .compactMap { $0["thinking"] as? String }
                     .joined()
-                streamingText = ""
-                streamingThinking = ""
+                streamState.text = ""
+                streamState.thinking = ""
                 if !text.isEmpty || !thinking.isEmpty {
                     appendEntry(ChatEntry(
                         id: (msg["id"] as? String) ?? UUID().uuidString,
@@ -1005,11 +1558,57 @@ final class AnvilClient: ObservableObject {
             )
 
         case "turn_end":
+            let wasAborted = (data["aborted"] as? Bool) ?? false
             isBusy = false
-            streamingText = ""
-            streamingThinking = ""
-            runningTools = []
+            if let rawLat = data["latency"],
+               let decodedLat = WireDecoder.decode(TurnLatencyDTO.self, from: rawLat) {
+                var updated = latencySummary
+                updated.last = decodedLat.toDomain()
+                latencySummary = updated
+            }
+            streamState.text = ""
+            streamState.thinking = ""
+            streamState.runningTools = []
+            streamState.turnStartedAt = nil
+            workspaceFilesVersion += 1
             sendRpc(method: "snapshot")
+
+            if let immediate = pendingImmediateMessage {
+                pendingImmediateMessage = nil
+                statusActivity = nil
+                dispatchQueuedItem(immediate)
+            } else if !wasAborted && !queuedMessages.isEmpty {
+                let nextItem = queuedMessages.removeFirst()
+                dispatchQueuedItem(nextItem)
+            }
+
+        case "browser_command":
+            guard let requestId = data["requestId"] as? String else { return }
+            let action = (data["action"] as? String) ?? ""
+            if action != "get_url" {
+                openRightPanel(.browser)
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                var result = await self.browserController.executeRpcCommand(data)
+                result["requestId"] = requestId
+                self.sendRpc(method: "browser_result", params: result)
+            }
+
+        case "provider_auth_updated":
+            if let raw = data["providers"] as? [[String: Any]] {
+                parseProviders(raw)
+            }
+            let pid = (data["providerId"] as? String) ?? "provider"
+            if let err = data["error"] as? String, !err.isEmpty {
+                providerAuthNotice = "Authorization failed for \(pid): \(err)"
+            } else if (data["loggedOut"] as? Bool) == true {
+                providerAuthNotice = "Logged out of \(pid)."
+            } else if (data["ok"] as? Bool) == true {
+                let acct = (data["accountLabel"] as? String)
+                providerAuthNotice = acct != nil ? "Connected \(pid) (\(acct!))." : "Connected \(pid)."
+                refreshModels()
+            }
 
         case "state_changed":
             if let mode = data["mode"] as? String { activeMode = mode }
@@ -1025,6 +1624,12 @@ final class AnvilClient: ObservableObject {
         case "mcp_updated":
             if let srvs = data["servers"] as? [[String: Any]] {
                 parseMcpServers(srvs)
+            }
+
+        case "todos_updated":
+            if let rawTodos = data["todos"],
+               let decoded = WireDecoder.decode([TodoItemDTO].self, from: rawTodos) {
+                taskSteps = decoded.map { $0.toDomain() }
             }
 
         case "log":
@@ -1053,6 +1658,9 @@ final class AnvilClient: ObservableObject {
         }
         if let cwd = snap["cwd"] as? String {
             let normalized = Self.normalizePath(cwd)
+            if normalized != workspacePath {
+                workspaceFilesVersion += 1
+            }
             workspacePath = normalized
             ensureProjectTracked(normalized)
         }
@@ -1060,19 +1668,15 @@ final class AnvilClient: ObservableObject {
         gitBranch = snap["gitBranch"] as? String
         if let sid = snap["sessionId"] as? String { sessionId = sid }
         if let mode = snap["mode"] as? String { activeMode = mode }
-        if let mList = snap["modes"] as? [[String: Any]] {
-            let parsedModes = mList.compactMap { m -> ModeSummary? in
-                guard let name = m["name"] as? String else { return nil }
-                return ModeSummary(
-                    name: name,
-                    badge: (m["badge"] as? String) ?? name.uppercased(),
-                    description: (m["description"] as? String) ?? "",
-                    readOnly: (m["readOnly"] as? Bool) ?? false
-                )
-            }
-            if !parsedModes.isEmpty { modes = parsedModes }
+        if let rawModes = snap["modes"],
+           let decoded = WireDecoder.decode([ModeDTO].self, from: rawModes),
+           !decoded.isEmpty {
+            modes = decoded.map { $0.toDomain() }
         }
         if let model = snap["model"] as? String { activeModel = model }
+        if let defModel = snap["defaultModel"] as? String { defaultModel = defModel }
+        if let rolesObj = snap["roles"] as? [String: String] { modelRoles = rolesObj }
+        if let fb = snap["fallbacks"] as? [String] { fallbackModels = fb }
         if let eff = snap["effort"] as? String, let parsed = EffortLevel(rawValue: eff) {
             effortLevel = parsed
         }
@@ -1085,16 +1689,9 @@ final class AnvilClient: ObservableObject {
             builtinTools = toolsList
         }
 
-        if let agList = snap["agents"] as? [[String: Any]] {
-            agents = agList.compactMap { a in
-                guard let name = a["name"] as? String else { return nil }
-                return AgentSummary(
-                    name: name,
-                    badge: (a["badge"] as? String) ?? name.uppercased(),
-                    description: (a["description"] as? String) ?? "",
-                    readOnly: (a["readOnly"] as? Bool) ?? false
-                )
-            }
+        if let rawAgents = snap["agents"],
+           let decoded = WireDecoder.decode([AgentSummaryDTO].self, from: rawAgents) {
+            agents = decoded.map { $0.toDomain() }
         }
 
         if let detailedList = snap["agentsDetailed"] as? [[String: Any]] {
@@ -1139,40 +1736,45 @@ final class AnvilClient: ObservableObject {
         if let srvs = snap["mcpServers"] as? [[String: Any]] {
             parseMcpServers(srvs)
         }
-
-        if let ctx = snap["context"] as? [String: Any] {
-            contextStats = ContextStats(
-                contextWindow: (ctx["contextWindow"] as? Int) ?? 200_000,
-                totalEstimatedTokens: (ctx["totalEstimatedTokens"] as? Int) ?? 0,
-                percentUsed: (ctx["percentUsed"] as? Int) ?? 0,
-                systemPromptTokens: (ctx["systemPromptTokens"] as? Int) ?? 0,
-                toolSchemasTokens: (ctx["toolSchemasTokens"] as? Int) ?? 0,
-                toolSchemasCount: (ctx["toolSchemasCount"] as? Int) ?? 0,
-                deferredMcpCount: (ctx["deferredMcpCount"] as? Int) ?? 0,
-                hasCompaction: (ctx["hasCompaction"] as? Bool) ?? false
-            )
+        if let rawProviders = snap["providers"] as? [[String: Any]] {
+            parseProviders(rawProviders)
+        }
+        if let storage = snap["authStorage"] as? [String: Any] {
+            parseAuthStorage(storage)
+        }
+        if let rawPlugins = snap["plugins"] as? [[String: Any]] {
+            parsePlugins(rawPlugins)
+        }
+        if let rawSkills = snap["skills"] as? [[String: Any]] {
+            parseSkills(rawSkills)
+        }
+        if let rawCommands = snap["commands"] as? [[String: Any]] {
+            parseSlashCommands(rawCommands)
         }
 
-        if let u = snap["usage"] as? [String: Any] {
-            usageStats = UsageStats(
-                inputTokens: (u["inputTokens"] as? Int) ?? 0,
-                outputTokens: (u["outputTokens"] as? Int) ?? 0,
-                cacheReadTokens: (u["cacheReadTokens"] as? Int) ?? 0,
-                costUsd: (u["costUsd"] as? Double) ?? 0
-            )
+        if let rawCtx = snap["context"],
+           let decoded = WireDecoder.decode(ContextStatsDTO.self, from: rawCtx) {
+            contextStats = decoded.toDomain()
         }
 
-        if let sess = snap["sessions"] as? [[String: Any]] {
-            sessions = sess.compactMap { s in
-                guard let id = s["id"] as? String else { return nil }
-                let updatedMs = (s["updatedAt"] as? Double) ?? 0
-                return SessionItem(
-                    id: id,
-                    title: (s["title"] as? String) ?? id,
-                    messageCount: (s["messageCount"] as? Int) ?? 0,
-                    updatedAt: Date(timeIntervalSince1970: updatedMs / 1000.0)
-                )
-            }
+        if let rawUsage = snap["usage"],
+           let decoded = WireDecoder.decode(UsageStatsDTO.self, from: rawUsage) {
+            usageStats = decoded.toDomain()
+        }
+
+        if let rawLatency = snap["latency"],
+           let decoded = WireDecoder.decode(LatencySummaryDTO.self, from: rawLatency) {
+            latencySummary = decoded.toDomain()
+        }
+
+        if let rawTodos = snap["todos"],
+           let decoded = WireDecoder.decode([TodoItemDTO].self, from: rawTodos) {
+            taskSteps = decoded.map { $0.toDomain() }
+        }
+
+        if let rawSessions = snap["sessions"],
+           let decoded = WireDecoder.decode([SessionDTO].self, from: rawSessions) {
+            sessions = decoded.map { $0.toDomain() }
         }
 
         if hydrateMessages, let msgs = snap["messages"] as? [[String: Any]] {
@@ -1321,75 +1923,43 @@ final class AnvilClient: ObservableObject {
         }
     }
 
+    private func parseAuthStorage(_ obj: [String: Any]) {
+        if let label = obj["label"] as? String {
+            authStorageLabel = label
+        }
+        if let enc = obj["encrypted"] as? Bool {
+            authStorageEncrypted = enc
+        }
+    }
+
+    private func parseProviders(_ raw: [[String: Any]]) {
+        if let decoded = WireDecoder.decode([ProviderAuthDTO].self, from: raw) {
+            providers = decoded.map { $0.toDomain() }
+        }
+    }
+
+    private func parsePlugins(_ raw: [[String: Any]]) {
+        if let decoded = WireDecoder.decode([PluginDTO].self, from: raw) {
+            plugins = decoded.map { $0.toDomain() }
+        }
+    }
+
+    private func parseSkills(_ raw: [[String: Any]]) {
+        if let decoded = WireDecoder.decode([SkillDTO].self, from: raw) {
+            skills = decoded.map { $0.toDomain() }
+        }
+    }
+
+    private func parseSlashCommands(_ raw: [[String: Any]]) {
+        if let decoded = WireDecoder.decode([SlashCommandDTO].self, from: raw), !decoded.isEmpty {
+            slashCommands = decoded.map { $0.toDomain() }
+        }
+    }
+
     private func appendEntry(_ entry: ChatEntry) {
         entries.append(entry)
         if entries.count > Self.maxFeedItems {
             entries.removeFirst(entries.count - Self.maxFeedItems)
         }
-    }
-
-    private func resolveAnvilExecutable() -> (executable: String, arguments: [String])? {
-        let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser.path
-
-        // Collect all likely Node bin directories (including nvm/fnm versioned installs!)
-        var searchBins: [String] = [
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-            "\(home)/.volta/bin",
-            "\(home)/.fnm/current/bin",
-            "\(home)/.local/share/mise/shims",
-            "\(home)/.asdf/shims",
-            "\(home)/.npm-global/bin",
-            "\(home)/.local/bin",
-        ]
-        // Scan ~/.nvm/versions/node/*/bin (newest first)
-        let nvmRoot = "\(home)/.nvm/versions/node"
-        if let versions = try? fm.contentsOfDirectory(atPath: nvmRoot) {
-            for ver in versions.sorted().reversed() {
-                searchBins.append("\(nvmRoot)/\(ver)/bin")
-            }
-        }
-
-        // 1. Embedded Info.plist paths captured by build-app.sh (most reliable for /Applications/Anvil.app!)
-        let plistNode = Bundle.main.object(forInfoDictionaryKey: "AnvilNodePath") as? String
-        let plistCli = Bundle.main.object(forInfoDictionaryKey: "AnvilCliScript") as? String
-        if let cli = plistCli, !cli.isEmpty, fm.fileExists(atPath: cli) {
-            if let node = plistNode, !node.isEmpty, fm.isExecutableFile(atPath: node) {
-                return (node, [cli])
-            }
-            if let foundNode = searchBins.map({ "\($0)/node" }).first(where: { fm.isExecutableFile(atPath: $0) }) {
-                return (foundNode, [cli])
-            }
-        }
-
-        // 2. Check global `anvil` binary across Homebrew, nvm, volta, mise, asdf, npm-global
-        for dir in searchBins {
-            let candidate = "\(dir)/anvil"
-            if fm.isExecutableFile(atPath: candidate) {
-                return (candidate, [])
-            }
-        }
-
-        // 3. Check installed standalone runtime, sibling dist/cli.js, or common unzip locations
-        let nodePath = searchBins.map({ "\($0)/node" }).first(where: { fm.isExecutableFile(atPath: $0) })
-        let cliCandidates = [
-            "\(home)/.local/share/anvil/runtime/dist/cli.js",
-            URL(fileURLWithPath: Bundle.main.bundlePath)
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .appendingPathComponent("dist/cli.js").path,
-            "\(home)/anvil/dist/cli.js",
-            "\(home)/Downloads/anvil/dist/cli.js",
-            "\(home)/Desktop/anvil/dist/cli.js",
-        ]
-        if let nodePath {
-            for cli in cliCandidates where fm.fileExists(atPath: cli) {
-                return (nodePath, [cli])
-            }
-        }
-
-        return nil
     }
 }

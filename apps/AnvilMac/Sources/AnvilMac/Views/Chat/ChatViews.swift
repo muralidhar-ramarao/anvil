@@ -1,0 +1,1144 @@
+import AppKit
+import SwiftUI
+
+// MARK: - Transcript Grouping (Fold Consecutive Tool Executions)
+
+enum TranscriptBlock: Identifiable {
+    case entry(ChatEntry)
+    case toolGroup(id: String, tools: [ToolExecution])
+
+    var id: String {
+        switch self {
+        case .entry(let entry): return entry.id
+        case .toolGroup(let id, _): return id
+        }
+    }
+}
+
+enum TranscriptBlockBuilder {
+    static func build(from entries: [ChatEntry]) -> [TranscriptBlock] {
+        var blocks: [TranscriptBlock] = []
+        var pendingTools: [ToolExecution] = []
+        var pendingGroupId: String? = nil
+
+        func flushPendingTools() {
+            guard !pendingTools.isEmpty, let gid = pendingGroupId else { return }
+            blocks.append(.toolGroup(id: gid, tools: pendingTools))
+            pendingTools = []
+            pendingGroupId = nil
+        }
+
+        for entry in entries {
+            if case .tool(let tool) = entry.kind {
+                if pendingGroupId == nil {
+                    pendingGroupId = "toolgrp-\(entry.id)"
+                }
+                pendingTools.append(tool)
+            } else {
+                flushPendingTools()
+                blocks.append(.entry(entry))
+            }
+        }
+        flushPendingTools()
+        return blocks
+    }
+}
+
+// MARK: - Conversation Transcript Scroll View
+
+struct TranscriptScrollView: View {
+    @ObservedObject var client: AnvilClient
+    let showThinking: Bool
+
+    var body: some View {
+        let blocks = TranscriptBlockBuilder.build(from: client.entries)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if client.entries.isEmpty && !client.isBusy {
+                        EmptyStateView(client: client) { quick in
+                            client.sendUserInput(quick)
+                        }
+                    }
+
+                    ForEach(blocks) { block in
+                        switch block {
+                        case .entry(let entry):
+                            EntryRowView(entry: entry, showThinking: showThinking)
+                                .id(block.id)
+                        case .toolGroup(_, let tools):
+                            ActivityGroupCardView(tools: tools)
+                                .id(block.id)
+                        }
+                    }
+
+                    if client.isBusy {
+                        LiveStreamView(
+                            streamState: client.streamState,
+                            showThinking: showThinking,
+                            onTextDelta: {
+                                proxy.scrollTo("live-stream", anchor: .bottom)
+                            }
+                        )
+                        .id("live-stream")
+                    }
+
+                    if let permReq = client.pendingPermission {
+                        InlinePermissionCardView(request: permReq, client: client)
+                            .id("inline-permission")
+                    }
+                }
+                .padding(16)
+            }
+            .onChange(of: client.entries.count) { _, _ in
+                if let lastBlock = TranscriptBlockBuilder.build(from: client.entries).last {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(lastBlock.id, anchor: .bottom)
+                    }
+                }
+            }
+            .onChange(of: client.pendingPermission?.id) { _, newId in
+                if newId != nil {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo("inline-permission", anchor: .bottom)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Toolbar Context Popover
+
+struct ContextPopoverView: View {
+    @ObservedObject var client: AnvilClient
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Context Window", systemImage: "gauge.medium")
+                    .font(.headline)
+                Spacer()
+                Text("\(client.contextStats.percentUsed)%")
+                    .font(.callout.monospaced().bold())
+                    .foregroundStyle(client.contextStats.percentUsed > 80 ? Color.orange : Color.accentColor)
+            }
+
+            ProgressView(value: Double(client.contextStats.percentUsed), total: 100)
+                .tint(client.contextStats.percentUsed > 80 ? .orange : .accentColor)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Estimated used").foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(client.contextStats.totalEstimatedTokens / 1000)k / \(client.contextStats.contextWindow / 1000)k")
+                        .monospaced()
+                }
+                HStack {
+                    Text("System prompt").foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(client.contextStats.systemPromptTokens) tok").monospaced()
+                }
+                HStack {
+                    Text("Active tools (\(client.contextStats.toolSchemasCount))").foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(client.contextStats.toolSchemasTokens) tok").monospaced()
+                }
+            }
+            .font(.caption)
+
+            if let last = client.latencySummary.last {
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Label("Last Turn Latency", systemImage: "timer")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        Text(TurnLatencyStats.formatMs(last.totalMs))
+                            .font(.caption.monospaced().bold())
+                    }
+                    HStack {
+                        Text("Preflight / HTTP").foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(TurnLatencyStats.formatMs(last.preflightMs)) / \(TurnLatencyStats.formatMs(last.httpHeadersMs))")
+                            .monospaced()
+                    }
+                    HStack {
+                        Text("TTFT / First Text").foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(TurnLatencyStats.formatMs(last.ttftMs)) / \(TurnLatencyStats.formatMs(last.firstTextMs))")
+                            .monospaced()
+                    }
+                    if client.latencySummary.count > 1 {
+                        HStack {
+                            Text("Session TTFT (avg / p95)").foregroundStyle(.secondary)
+                            Spacer()
+                            Text("\(TurnLatencyStats.formatMs(client.latencySummary.avgTtftMs)) / \(TurnLatencyStats.formatMs(client.latencySummary.p95TtftMs))")
+                                .monospaced()
+                        }
+                    }
+                }
+                .font(.caption)
+            }
+
+            Divider()
+
+            HStack {
+                Button("/context") {
+                    isPresented = false
+                    client.sendUserInput("/context")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!client.isConnected)
+
+                Button("/latency") {
+                    isPresented = false
+                    client.sendUserInput("/latency")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!client.isConnected)
+
+                Spacer()
+
+                Button("Compact") {
+                    isPresented = false
+                    client.sendUserInput("/compact")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(!client.isConnected || client.isBusy)
+            }
+        }
+        .padding(14)
+        .frame(width: 270)
+    }
+}
+
+// MARK: - Conversation Entries
+
+struct EntryRowView: View {
+    let entry: ChatEntry
+    let showThinking: Bool
+
+    var body: some View {
+        switch entry.kind {
+        case .user(let agent, let attachments):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text("You").font(.caption).bold().foregroundStyle(.blue)
+                    Text(agent.uppercased())
+                        .font(.caption2)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.blue.opacity(0.15))
+                        .clipShape(Capsule())
+                }
+                if !attachments.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(Array(attachments.enumerated()), id: \.offset) { _, name in
+                                HStack(spacing: 4) {
+                                    Image(systemName: "paperclip")
+                                        .font(.caption2)
+                                    Text(name)
+                                        .font(.caption2.monospaced())
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color.blue.opacity(0.12))
+                                .clipShape(Capsule())
+                            }
+                        }
+                    }
+                }
+                if !entry.text.isEmpty {
+                    Text(entry.text)
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.blue.opacity(0.06))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+
+        case .assistant(let model, let thinking):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "hammer.fill").foregroundStyle(.green)
+                    Text("Anvil").font(.caption).bold().foregroundStyle(.green)
+                    if let model {
+                        Text(model).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                if showThinking, let thinking, !thinking.isEmpty {
+                    CollapsibleThinkingBox(
+                        title: "Reasoning",
+                        thinking: thinking,
+                        isLive: false,
+                        defaultExpanded: false,
+                        maxScrollHeight: 160
+                    )
+                }
+                if !entry.text.isEmpty {
+                    Text(LocalizedStringKey(entry.text))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: .controlBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+
+        case .tool(let tool):
+            ToolCardView(tool: tool)
+
+        case .notice(let level):
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: level == "error" ? "xmark.circle.fill" : (level == "warn" ? "exclamationmark.triangle.fill" : "info.circle"))
+                    .foregroundStyle(level == "error" ? Color.red : (level == "warn" ? Color.orange : Color.secondary))
+                Text(entry.text)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .foregroundStyle(level == "error" ? Color.red : Color.primary)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.secondary.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+    }
+}
+
+// MARK: - Collapsible Fixed-Height Thinking & Tool Activity Containers
+
+struct CollapsibleThinkingBox: View {
+    let title: String
+    let thinking: String
+    let isLive: Bool
+    let defaultExpanded: Bool
+    let maxScrollHeight: CGFloat
+
+    @State private var isExpanded: Bool
+
+    init(
+        title: String,
+        thinking: String,
+        isLive: Bool,
+        defaultExpanded: Bool,
+        maxScrollHeight: CGFloat
+    ) {
+        self.title = title
+        self.thinking = thinking
+        self.isLive = isLive
+        self.defaultExpanded = defaultExpanded
+        self.maxScrollHeight = maxScrollHeight
+        self._isExpanded = State(initialValue: defaultExpanded)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 10)
+                    Image(systemName: "brain.head.profile")
+                        .font(.caption2)
+                        .foregroundStyle(isLive ? Color.cyan : Color.secondary)
+                    Text(title)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.secondary)
+                    Text("• \(thinking.count.formatted()) chars")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(Color.secondary.opacity(0.75))
+                    Spacer()
+                    if isExpanded {
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(thinking, forType: .string)
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.caption2)
+                                .foregroundStyle(Color.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Copy reasoning text")
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded {
+                Divider().opacity(0.5)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(thinking)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(Color.secondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Color.clear
+                                .frame(height: 1)
+                                .id("thinking-bottom")
+                        }
+                        .padding(8)
+                    }
+                    .frame(maxHeight: maxScrollHeight)
+                    .onChange(of: thinking.count) { _, _ in
+                        if isLive {
+                            proxy.scrollTo("thinking-bottom", anchor: .bottom)
+                        }
+                    }
+                }
+            }
+        }
+        .background(Color.secondary.opacity(0.07))
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
+        )
+    }
+}
+
+/// Folds a consecutive run of tool/command executions into a single compact, collapsible card
+/// with a fixed-height internal scroll container so chat history stays compact.
+struct ActivityGroupCardView: View {
+    let tools: [ToolExecution]
+    @State private var isExpanded: Bool = false
+
+    private var hasError: Bool {
+        tools.contains(where: { $0.status == "error" })
+    }
+
+    private var hasDenied: Bool {
+        tools.contains(where: { $0.status == "denied" })
+    }
+
+    private var statusColor: Color {
+        if hasError { return .red }
+        if hasDenied { return .orange }
+        return .green
+    }
+
+    private var totalDurationMs: Int {
+        tools.compactMap(\.durationMs).reduce(0, +)
+    }
+
+    private var summaryTitle: String {
+        if tools.count == 1, let only = tools.first {
+            let trimmedTarget = only.target.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedTarget.isEmpty {
+                return only.name
+            }
+            return "\(only.name)  \(trimmedTarget)"
+        }
+        var counts: [(String, Int)] = []
+        for tool in tools {
+            if let idx = counts.firstIndex(where: { $0.0 == tool.name }) {
+                counts[idx].1 += 1
+            } else {
+                counts.append((tool.name, 1))
+            }
+        }
+        let breakdown = counts
+            .prefix(4)
+            .map { $0.1 > 1 ? "\($0.1) \($0.0)" : $0.0 }
+            .joined(separator: " • ")
+        return "Ran \(tools.count) steps — \(breakdown)"
+    }
+
+    private var groupIcon: String {
+        if tools.count == 1, let only = tools.first {
+            return toolSymbol(for: only.name)
+        }
+        return tools.contains(where: { $0.name == "bash" }) ? "terminal" : "wrench.and.screwdriver"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 10)
+                    Image(systemName: hasError ? "xmark.circle.fill" : (hasDenied ? "nosign" : "checkmark.circle.fill"))
+                        .font(.caption)
+                        .foregroundStyle(statusColor)
+                    Image(systemName: groupIcon)
+                        .font(.caption2)
+                        .foregroundStyle(Color.secondary)
+                    Text(summaryTitle)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(Color.primary.opacity(0.9))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 6)
+                    if totalDurationMs > 0 {
+                        Text(TurnLatencyStats.formatMs(totalDurationMs))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(Color.secondary)
+                    }
+                    Text(isExpanded ? "Hide" : "Details")
+                        .font(.caption2)
+                        .foregroundStyle(Color.accentColor)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded {
+                Divider().opacity(0.6)
+                if tools.count == 1, let only = tools.first {
+                    ToolExecutionBodyView(tool: only, maxHeight: 200)
+                        .padding(8)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(tools) { tool in
+                                ToolCardView(tool: tool, startExpanded: false)
+                            }
+                        }
+                        .padding(8)
+                    }
+                    .frame(maxHeight: 260)
+                }
+            }
+        }
+        .background(Color(nsColor: .textBackgroundColor).opacity(0.55))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(statusColor.opacity(0.28), lineWidth: 1)
+        )
+    }
+}
+
+private func toolSymbol(for name: String) -> String {
+    switch name {
+    case "bash": return "terminal"
+    case "edit", "hash_edit", "write": return "doc.badge.gearshape"
+    case "read", "grep", "glob", "ls": return "doc.text.magnifyingglass"
+    case "web_search", "webfetch", "browser": return "globe"
+    default: return "wrench"
+    }
+}
+
+private struct ToolExecutionBodyView: View {
+    let tool: ToolExecution
+    let maxHeight: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !tool.target.isEmpty {
+                HStack(spacing: 6) {
+                    Text(tool.name == "bash" ? "$ \(tool.target)" : tool.target)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(Color.primary.opacity(0.85))
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        let payload = tool.diff ?? (tool.output.isEmpty ? tool.target : tool.output)
+                        NSPasteboard.general.setString(payload, forType: .string)
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Copy output")
+                }
+            }
+
+            if let diff = tool.diff, !diff.isEmpty {
+                ScrollView([.vertical, .horizontal]) {
+                    DiffBlockView(diff: diff, maxLines: 240)
+                }
+                .frame(maxHeight: maxHeight)
+            } else if !tool.output.isEmpty {
+                ScrollView {
+                    Text(tool.output)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(tool.status == "error" ? Color.red : Color.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                }
+                .frame(maxHeight: maxHeight)
+                .background(Color.black.opacity(0.14))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            } else {
+                Text("(no output)")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(Color.secondary)
+            }
+        }
+    }
+}
+
+struct ToolCardView: View {
+    let tool: ToolExecution
+    @State private var expanded: Bool
+
+    init(tool: ToolExecution, startExpanded: Bool = false) {
+        self.tool = tool
+        self._expanded = State(initialValue: startExpanded || tool.status == "running")
+    }
+
+    var statusColor: Color {
+        switch tool.status {
+        case "done": return .green
+        case "error": return .red
+        case "denied": return .orange
+        default: return .accentColor
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 9)
+                    if tool.status == "running" {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: tool.status == "done" ? "checkmark.circle.fill" : (tool.status == "denied" ? "nosign" : "xmark.circle.fill"))
+                            .font(.caption2)
+                            .foregroundStyle(statusColor)
+                    }
+                    Image(systemName: toolSymbol(for: tool.name))
+                        .font(.caption2)
+                        .foregroundStyle(Color.secondary)
+                    Text(tool.name)
+                        .font(.caption.monospaced().bold())
+                        .foregroundStyle(statusColor)
+                    Text(tool.target)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer()
+                    if let ms = tool.durationMs {
+                        Text(TurnLatencyStats.formatMs(ms))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                ToolExecutionBodyView(tool: tool, maxHeight: tool.status == "running" ? 130 : 180)
+            }
+        }
+        .padding(8)
+        .background(Color(nsColor: .textBackgroundColor).opacity(0.65))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(statusColor.opacity(0.32), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+    }
+}
+
+struct DiffBlockView: View {
+    let diff: String
+    let maxLines: Int
+
+    var body: some View {
+        let lines = Array(diff.components(separatedBy: .newlines).prefix(maxLines))
+        VStack(alignment: .leading, spacing: 1) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                Text(line)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(
+                        line.hasPrefix("+") && !line.hasPrefix("+++") ? Color.green :
+                        line.hasPrefix("-") && !line.hasPrefix("---") ? Color.red :
+                        line.hasPrefix("@@") ? Color.cyan : Color.secondary
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(6)
+        .background(Color.black.opacity(0.18))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .textSelection(.enabled)
+    }
+}
+
+/// Isolated streaming view that observes `LiveStreamState` directly so token deltas
+/// only re-render this view rather than the full 3-column workspace.
+struct LiveStreamView: View {
+    let streamState: LiveStreamState
+    let showThinking: Bool
+    var onTextDelta: (() -> Void)? = nil
+
+    private var statusLabel: String {
+        if streamState.httpHeadersMs == nil && streamState.ttftMs == nil {
+            return "Connecting to model API…"
+        }
+        if streamState.ttftMs == nil {
+            return "Waiting for first token…"
+        }
+        if streamState.text.isEmpty && !streamState.thinking.isEmpty {
+            return "Anvil is thinking…"
+        }
+        return "Anvil is working…"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(statusLabel)
+                    .font(.caption).bold().foregroundStyle(.cyan)
+                Spacer()
+                TimelineView(.periodic(from: .now, by: 0.25)) { context in
+                    let liveMs = streamState.turnStartedAt.map {
+                        Int(max(0, context.date.timeIntervalSince($0)) * 1000)
+                    } ?? streamState.elapsedMs
+                    HStack(spacing: 6) {
+                        if let http = streamState.httpHeadersMs {
+                            Text("HTTP \(TurnLatencyStats.formatMs(http))")
+                                .foregroundStyle(http > 2500 ? Color.orange : Color.secondary)
+                        }
+                        if let ttft = streamState.ttftMs {
+                            Text("TTFT \(TurnLatencyStats.formatMs(ttft))")
+                                .foregroundStyle(ttft > 3000 ? Color.orange : Color.secondary)
+                        }
+                        Text(TurnLatencyStats.formatMs(max(liveMs, streamState.elapsedMs)))
+                            .foregroundStyle(Color.secondary)
+                    }
+                    .font(.caption2.monospaced())
+                }
+            }
+            if showThinking, !streamState.thinking.isEmpty {
+                CollapsibleThinkingBox(
+                    title: "Live Reasoning",
+                    thinking: streamState.thinking,
+                    isLive: true,
+                    defaultExpanded: true,
+                    maxScrollHeight: 110
+                )
+            }
+            if !streamState.text.isEmpty {
+                Text(streamState.text)
+                    .textSelection(.enabled)
+            }
+            if !streamState.runningTools.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(streamState.runningTools) { tool in
+                            ToolCardView(tool: tool, startExpanded: true)
+                        }
+                    }
+                }
+                .frame(maxHeight: 170)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.cyan.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .onChange(of: streamState.text.count) { _, _ in
+            onTextDelta?()
+        }
+    }
+}
+
+// MARK: - Live Task Plan Checklist (Pinned Above Composer)
+
+struct TaskPlanCardView: View {
+    let steps: [TaskStepItem]
+    let isBusy: Bool
+    let onDismiss: () -> Void
+    @State private var isExpanded: Bool = true
+
+    private var completedCount: Int {
+        steps.filter { $0.status == "completed" }.count
+    }
+
+    private var activeStep: TaskStepItem? {
+        steps.first(where: { $0.status == "in_progress" })
+    }
+
+    private var allFinished: Bool {
+        !steps.isEmpty && steps.allSatisfy { $0.status == "completed" || $0.status == "cancelled" }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Color.secondary)
+                            .frame(width: 10)
+                        Image(systemName: allFinished ? "checkmark.circle.fill" : "checklist")
+                            .font(.caption)
+                            .foregroundStyle(allFinished ? Color.green : Color.accentColor)
+                        Text(allFinished ? "Plan Complete" : "Task Plan")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.primary)
+                        Text("\(completedCount)/\(steps.count)")
+                            .font(.caption2.monospaced())
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background((allFinished ? Color.green : Color.accentColor).opacity(0.14))
+                            .foregroundStyle(allFinished ? Color.green : Color.accentColor)
+                            .clipShape(Capsule())
+                        if !isExpanded, let active = activeStep {
+                            Text("• \(active.content)")
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if allFinished {
+                    Button {
+                        onDismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss completed plan")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color(nsColor: .controlBackgroundColor))
+
+            if isExpanded {
+                Divider().opacity(0.5)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(steps) { step in
+                            HStack(alignment: .center, spacing: 7) {
+                                switch step.status {
+                                case "completed":
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.green)
+                                case "in_progress":
+                                    if isBusy {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .scaleEffect(0.75)
+                                            .frame(width: 12, height: 12)
+                                    } else {
+                                        Image(systemName: "circle.inset.filled")
+                                            .font(.caption2)
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                case "cancelled":
+                                    Image(systemName: "xmark.circle")
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.secondary)
+                                default:
+                                    Image(systemName: "circle")
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.secondary.opacity(0.65))
+                                }
+
+                                Text(step.content)
+                                    .font(.caption)
+                                    .fontWeight(step.status == "in_progress" ? .semibold : .regular)
+                                    .foregroundStyle(
+                                        step.status == "completed" || step.status == "cancelled"
+                                            ? Color.secondary
+                                            : Color.primary
+                                    )
+                                    .strikethrough(step.status == "completed" || step.status == "cancelled")
+                                    .lineLimit(2)
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 2)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                .frame(maxHeight: 148)
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: steps.count) { oldCount, newCount in
+            if oldCount == 0 && newCount > 0 {
+                isExpanded = true
+            }
+        }
+    }
+}
+
+// MARK: - Bottom Statusline
+
+private struct TokenRateBadge: View {
+    let streamState: LiveStreamState
+
+    var body: some View {
+        if streamState.tokensPerSec > 0 {
+            Text("~\(streamState.tokensPerSec) tok/s")
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct StatuslineBar: View {
+    @ObservedObject var client: AnvilClient
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(client.workspacePath.replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~"))
+                .foregroundStyle(.cyan)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            if let branch = client.gitBranch {
+                Text("(\(branch))").foregroundStyle(.purple)
+            }
+
+            Spacer()
+
+            Text("in:\(client.usageStats.inputTokens) out:\(client.usageStats.outputTokens)")
+                .foregroundStyle(.secondary)
+
+            Text("ctx:\(client.contextStats.percentUsed)%")
+                .foregroundStyle(client.contextStats.percentUsed > 80 ? Color.orange : Color.secondary)
+
+            if client.usageStats.costUsd > 0 {
+                Text(String(format: "$%.4f", client.usageStats.costUsd))
+                    .foregroundStyle(.secondary)
+            }
+
+            if let last = client.latencySummary.last {
+                let ttftColor: Color = (last.ttftMs ?? 0) > 3000 ? .red : ((last.ttftMs ?? 0) > 1200 ? .orange : .green)
+                Button {
+                    client.sendUserInput("/latency")
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("ttft:\(TurnLatencyStats.formatMs(last.ttftMs))")
+                            .foregroundStyle(ttftColor)
+                        Text("•")
+                            .foregroundStyle(Color.secondary.opacity(0.6))
+                        Text(TurnLatencyStats.formatMs(last.totalMs))
+                            .foregroundStyle(Color.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("Click to run /latency breakdown (Preflight: \(TurnLatencyStats.formatMs(last.preflightMs)), HTTP: \(TurnLatencyStats.formatMs(last.httpHeadersMs)), First Text: \(TurnLatencyStats.formatMs(last.firstTextMs)))")
+            }
+
+            TokenRateBadge(streamState: client.streamState)
+
+            Text(client.nativeRustActive ? "rust" : "js")
+                .foregroundStyle(client.nativeRustActive ? Color.green : Color.secondary)
+                .bold()
+        }
+        .font(.caption.monospaced())
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+// MARK: - Inline Permission Card & Empty State
+
+struct InlinePermissionCardView: View {
+    let request: PermissionPrompt
+    @ObservedObject var client: AnvilClient
+    @State private var showArgs: Bool = true
+    @State private var denyReason: String = ""
+    @State private var showDenyNoteField: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "shield.lefthalf.filled")
+                    .foregroundStyle(Color.orange)
+                Text("Permission Required")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(Color.orange)
+                Text(request.tool)
+                    .font(.caption.monospaced().weight(.semibold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.orange.opacity(0.16))
+                    .foregroundStyle(Color.orange)
+                    .clipShape(Capsule())
+                Spacer()
+                Button(showArgs ? "Hide Args" : "Show Args") {
+                    showArgs.toggle()
+                }
+                .buttonStyle(.borderless)
+                .font(.caption2)
+            }
+
+            if !request.target.isEmpty {
+                Text(request.target)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(Color.primary)
+                    .textSelection(.enabled)
+                    .lineLimit(3)
+            }
+
+            if showArgs {
+                ScrollView {
+                    Text(request.argsPretty)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(Color.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 140)
+                .padding(8)
+                .background(Color(nsColor: .textBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
+                )
+            }
+
+            if showDenyNoteField {
+                HStack(spacing: 8) {
+                    TextField("Optional note to Anvil (why you declined)…", text: $denyReason)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                        .onSubmit {
+                            submitDeny()
+                        }
+                    Button("Send Deny", role: .destructive) {
+                        submitDeny()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button("Deny", role: .destructive) {
+                    submitDeny()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button(showDenyNoteField ? "Hide Note" : "Deny w/ Note") {
+                    showDenyNoteField.toggle()
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .foregroundStyle(Color.secondary)
+
+                Spacer()
+
+                Button("Allow Always") {
+                    client.respondPermission(allowed: true, scope: "always")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Persistently allow \(request.tool) across sessions in global settings")
+
+                Button("Allow for Session") {
+                    client.respondPermission(allowed: true, scope: "session")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Allow \(request.tool) for the remainder of this session")
+
+                Button("Allow Once") {
+                    client.respondPermission(allowed: true, scope: "once")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .help("Allow only this single tool invocation")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.orange.opacity(0.45), lineWidth: 1.2)
+        )
+    }
+
+    private func submitDeny() {
+        let note = denyReason.trimmingCharacters(in: .whitespacesAndNewlines)
+        client.respondPermission(
+            allowed: false,
+            feedback: note.isEmpty ? "User denied in macOS app" : note
+        )
+    }
+}
+
+struct EmptyStateView: View {
+    @ObservedObject var client: AnvilClient
+    let onQuickCommand: (String) -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "hammer.circle.fill")
+                .font(.system(size: 44))
+                .foregroundStyle(.cyan)
+            Text("Anvil — \(URL(fileURLWithPath: client.workspacePath).lastPathComponent)")
+                .font(.title2.bold())
+            Text("\(client.activeMode.uppercased()) • \(client.activeAgent.uppercased()) • \(client.activeModel) • Effort: \(client.effortLevel.label) • \(client.nativeRustActive ? "Rust native core" : "JS mode")")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Button("/status") { onQuickCommand("/status") }
+                Button("/context") { onQuickCommand("/context") }
+                Button("/tools") { onQuickCommand("/tools") }
+                Button("/diff") { onQuickCommand("/diff") }
+            }
+            .buttonStyle(.bordered)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
+    }
+}

@@ -7,7 +7,9 @@ import type {
   StreamEvent,
   TokenUsage,
 } from "../types.js";
-import { isRetryableStatus, parseSSEStream, resolveApiKey } from "./sse.js";
+import { resolveProviderCredential } from "./auth-store.js";
+import { refreshGoogleAccessTokenIfNeeded } from "./oauth.js";
+import { isRetryableStatus, parseSSEStream } from "./sse.js";
 
 function sanitizeSchemaForGemini(schema: unknown): unknown {
   if (!schema || typeof schema !== "object") return schema;
@@ -49,17 +51,29 @@ function toGeminiContents(messages: Message[]): Array<Record<string, unknown>> {
 
     const role = msg.role === "assistant" ? "model" : "user";
     const parts: Array<Record<string, unknown>> = [];
+    const hasAnyRealThoughtSig = msg.content.some(
+      (p) => p.type === "tool_use" && Boolean(p.thoughtSignature)
+    );
+    let sawFirstFunctionCall = false;
 
     for (const part of msg.content) {
       if (part.type === "text" && part.text) {
         parts.push({ text: part.text });
       } else if (part.type === "tool_use") {
-        parts.push({
+        const fcPart: Record<string, unknown> = {
           functionCall: {
             name: part.name,
             args: part.input ?? {},
           },
-        });
+        };
+        if (part.thoughtSignature) {
+          fcPart.thoughtSignature = part.thoughtSignature;
+        } else if (!hasAnyRealThoughtSig && !sawFirstFunctionCall) {
+          // Cross-provider / legacy tool history fallback (official Gemini 3+ sentinel)
+          fcPart.thoughtSignature = "skip_thought_signature_validator";
+        }
+        sawFirstFunctionCall = true;
+        parts.push(fcPart);
       } else if (part.type === "image") {
         parts.push({
           inlineData: {
@@ -87,12 +101,18 @@ export class GeminiProvider implements ModelProvider {
     params: ModelCallParams,
     config: ProviderConfig
   ): AsyncGenerator<StreamEvent> {
-    const apiKey = resolveApiKey(config) || process.env.GOOGLE_API_KEY;
-    if (!apiKey) {
+    const cred = resolveProviderCredential(config);
+    const authHeaders: Record<string, string> = {};
+    if (cred.accessToken) {
+      const token = (await refreshGoogleAccessTokenIfNeeded()) || cred.accessToken;
+      authHeaders.Authorization = `Bearer ${token}`;
+    } else if (cred.apiKey) {
+      authHeaders["x-goog-api-key"] = cred.apiKey;
+    } else {
       yield {
         type: "error",
         error: new Error(
-          `Missing API key for provider "${config.id}". Set GEMINI_API_KEY or GOOGLE_API_KEY.`
+          `Not logged in to "${config.id}". Authorize Google Gemini in Settings or set GEMINI_API_KEY / GOOGLE_API_KEY.`
         ),
         retryable: false,
       };
@@ -110,7 +130,37 @@ export class GeminiProvider implements ModelProvider {
     const generationConfig: Record<string, unknown> = {};
     if (params.temperature !== undefined) generationConfig.temperature = params.temperature;
     if (params.maxTokens !== undefined) generationConfig.maxOutputTokens = params.maxTokens;
-    if (params.thinkingBudget !== undefined && params.thinkingBudget > 0) {
+
+    const isGemini3Plus = /gemini-(3|4)/i.test(params.model);
+    const isGemini25 = /gemini-2\.5/i.test(params.model);
+    const isFlashVariant = /flash/i.test(params.model);
+
+    if (isGemini3Plus) {
+      const effort = params.effort ?? "medium";
+      if (effort === "off") {
+        generationConfig.thinkingConfig = {
+          thinkingLevel: isFlashVariant ? "minimal" : "low",
+          includeThoughts: false,
+        };
+      } else {
+        generationConfig.thinkingConfig = {
+          thinkingLevel: effort, // "low" | "medium" | "high"
+          includeThoughts: true,
+        };
+      }
+    } else if (isGemini25) {
+      if (params.effort === "off") {
+        generationConfig.thinkingConfig = {
+          thinkingBudget: 0,
+          includeThoughts: false,
+        };
+      } else if (params.thinkingBudget !== undefined && params.thinkingBudget > 0) {
+        generationConfig.thinkingConfig = {
+          thinkingBudget: params.thinkingBudget,
+          includeThoughts: true,
+        };
+      }
+    } else if (params.thinkingBudget !== undefined && params.thinkingBudget > 0) {
       generationConfig.thinkingConfig = {
         thinkingBudget: params.thinkingBudget,
         includeThoughts: true,
@@ -142,13 +192,14 @@ export class GeminiProvider implements ModelProvider {
       ];
     }
 
+    const fetchStartedAt = Date.now();
     let response: Response;
     try {
       response = await fetch(url, {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "x-goog-api-key": apiKey,
+          ...authHeaders,
           ...(config.headers ?? {}),
           ...(params.headers ?? {}),
         },
@@ -164,6 +215,8 @@ export class GeminiProvider implements ModelProvider {
       return;
     }
 
+    const httpHeadersMs = Date.now() - fetchStartedAt;
+
     if (!response.ok || !response.body) {
       const errText = await response.text().catch(() => response.statusText);
       yield {
@@ -174,6 +227,8 @@ export class GeminiProvider implements ModelProvider {
       };
       return;
     }
+
+    yield { type: "http_connected", httpHeadersMs };
 
     let usage: TokenUsage | undefined;
     let callCounter = 0;
@@ -214,6 +269,12 @@ export class GeminiProvider implements ModelProvider {
           }
         } else if (part.functionCall && typeof part.functionCall === "object") {
           const fc = part.functionCall as { name: string; args?: Record<string, unknown> };
+          const thoughtSignature =
+            typeof part.thoughtSignature === "string"
+              ? part.thoughtSignature
+              : typeof part.thought_signature === "string"
+              ? part.thought_signature
+              : undefined;
           const id = `gemini_call_${++callCounter}_${Date.now()}`;
           yield { type: "tool_call_start", id, name: fc.name };
           yield {
@@ -221,6 +282,7 @@ export class GeminiProvider implements ModelProvider {
             id,
             name: fc.name,
             input: fc.args ?? {},
+            ...(thoughtSignature ? { thoughtSignature } : {}),
           };
         }
       }
@@ -231,18 +293,26 @@ export class GeminiProvider implements ModelProvider {
   }
 
   async listModels(config: ProviderConfig): Promise<ModelInfo[]> {
-    const apiKey = resolveApiKey(config) || process.env.GOOGLE_API_KEY;
-    if (!apiKey) return [];
+    const cred = resolveProviderCredential(config);
+    const authHeaders: Record<string, string> = {};
+    if (cred.accessToken) {
+      const token = (await refreshGoogleAccessTokenIfNeeded()) || cred.accessToken;
+      authHeaders.Authorization = `Bearer ${token}`;
+    } else if (cred.apiKey) {
+      authHeaders["x-goog-api-key"] = cred.apiKey;
+    } else {
+      return [];
+    }
     const baseUrl = (
       config.baseUrl || "https://generativelanguage.googleapis.com/v1beta"
     ).replace(/\/+$/, "");
     try {
-      const res = await fetch(`${baseUrl}/models`, {
+      const res = await fetch(`${baseUrl}/models?pageSize=200`, {
         headers: {
-          "x-goog-api-key": apiKey,
+          ...authHeaders,
           ...(config.headers ?? {}),
         },
-        signal: AbortSignal.timeout(4000),
+        signal: AbortSignal.timeout(5000),
       });
       if (!res.ok) return [];
       const json = (await res.json()) as {
@@ -254,16 +324,45 @@ export class GeminiProvider implements ModelProvider {
           supportedGenerationMethods?: string[];
         }>;
       };
-      return (json.models ?? [])
-        .filter((m) => m.supportedGenerationMethods?.includes("generateContent"))
-        .map((m) => ({
-          id: m.name.replace(/^models\//, ""),
-          provider: config.id,
-          name: m.displayName ?? m.name.replace(/^models\//, ""),
-          contextWindow: m.inputTokenLimit ?? 1_048_576,
-          maxOutputTokens: m.outputTokenLimit ?? 8_192,
-          supportsTools: true,
-        }));
+      const candidates = (json.models ?? []).filter((m) => {
+        if (!m.supportedGenerationMethods?.includes("generateContent")) return false;
+        const id = m.name.replace(/^models\//, "").toLowerCase();
+        // Exclude non-chat specialized and EOL 1.x/2.0 model families from the coding picker
+        if (
+          id.includes("embedding") ||
+          id.includes("imagen") ||
+          id.includes("veo") ||
+          id.includes("tts") ||
+          id.includes("transcribe") ||
+          id.includes("translate") ||
+          id.includes("aqa") ||
+          id.includes("bisociat") ||
+          id.startsWith("gemini-1.") ||
+          id.startsWith("gemini-2.0")
+        ) {
+          return false;
+        }
+        return true;
+      });
+      const hasNewerGen = candidates.some((m) =>
+        /^models\/gemini-(3|4)/i.test(m.name)
+      );
+      return candidates
+        .filter((m) => !(hasNewerGen && /^models\/gemini-2\.5/i.test(m.name)))
+        .map((m) => {
+          const id = m.name.replace(/^models\//, "");
+          return {
+            id,
+            provider: config.id,
+            name: m.displayName ?? id,
+            contextWindow: m.inputTokenLimit ?? 1_048_576,
+            maxOutputTokens: m.outputTokenLimit ?? 65_536,
+            supportsTools: true,
+            supportsThinking: /gemini-(2\.5|3|4)/i.test(id),
+            supportsVision: true,
+          };
+        })
+        .sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true }));
     } catch {
       return [];
     }

@@ -1,0 +1,173 @@
+import XCTest
+@testable import AnvilMac
+
+final class AnvilMacTests: XCTestCase {
+
+    // MARK: - SlashCommandMatcher
+
+    func testSlashCommandMatcherExtractsQueryAndHidesOnWhitespace() {
+        XCTAssertEqual(SlashCommandMatcher.extractQuery(from: "/", dismissedDraft: nil), "")
+        XCTAssertEqual(SlashCommandMatcher.extractQuery(from: "/clear", dismissedDraft: nil), "clear")
+        XCTAssertEqual(SlashCommandMatcher.extractQuery(from: "/CLEAR", dismissedDraft: nil), "clear")
+        // Must dismiss as soon as any whitespace is entered
+        XCTAssertNil(SlashCommandMatcher.extractQuery(from: "/clear ", dismissedDraft: nil))
+        XCTAssertNil(SlashCommandMatcher.extractQuery(from: "/compact focus", dismissedDraft: nil))
+        XCTAssertNil(SlashCommandMatcher.extractQuery(from: "hello /clear", dismissedDraft: nil))
+        // Escape dismissal suppresses exact draft
+        XCTAssertNil(SlashCommandMatcher.extractQuery(from: "/clear", dismissedDraft: "/clear"))
+        XCTAssertEqual(SlashCommandMatcher.extractQuery(from: "/clea", dismissedDraft: "/clear"), "clea")
+    }
+
+    func testSlashCommandMatcherPrioritizesPrefixOverSubstringOverDescription() {
+        let commands = [
+            SlashCommandItem(name: "help", usage: "/help", description: "Show all commands", source: "builtin"),
+            SlashCommandItem(name: "clear", usage: "/clear", description: "Clear session messages", source: "builtin"),
+            SlashCommandItem(name: "compact", usage: "/compact [focus]", description: "Compact and clear old context", source: "builtin"),
+            SlashCommandItem(name: "unclear", usage: "/unclear", description: "Dummy substring match", source: "plugin"),
+        ]
+
+        let results = SlashCommandMatcher.filter(commands: commands, query: "clear")
+        XCTAssertEqual(results.map(\.name), ["clear", "unclear", "compact"])
+
+        let compactResults = SlashCommandMatcher.filter(commands: commands, query: "comp")
+        XCTAssertEqual(compactResults.map(\.name), ["compact"])
+    }
+
+    // MARK: - Codable WireDTO Decoding
+
+    func testWireDecoderDecodesLatencySummaryDTO() {
+        let raw: [String: Any] = [
+            "count": 3,
+            "avgTtftMs": 420,
+            "p50TtftMs": 390,
+            "p95TtftMs": 810,
+            "avgHttpHeadersMs": 180,
+            "avgPreflightMs": 14,
+            "avgTotalMs": 1450,
+            "p95TotalMs": 2600,
+            "last": [
+                "model": "gemini/gemini-3.5-flash-lite",
+                "effort": "low",
+                "preflightMs": 12,
+                "httpHeadersMs": 175,
+                "ttftMs": 390,
+                "firstTextMs": 480,
+                "thinkingMs": 90,
+                "streamMs": 1100,
+                "toolMs": 0,
+                "totalMs": 1120,
+                "steps": 1,
+                "outputTokens": 95,
+                "tokensPerSec": 86,
+            ],
+        ]
+
+        let dto = WireDecoder.decode(LatencySummaryDTO.self, from: raw)
+        XCTAssertNotNil(dto)
+        let summary = dto!.toDomain()
+        XCTAssertEqual(summary.count, 3)
+        XCTAssertEqual(summary.avgTtftMs, 420)
+        XCTAssertEqual(summary.p95TtftMs, 810)
+        XCTAssertEqual(summary.last?.model, "gemini/gemini-3.5-flash-lite")
+        XCTAssertEqual(summary.last?.httpHeadersMs, 175)
+        XCTAssertEqual(summary.last?.ttftMs, 390)
+        XCTAssertEqual(summary.last?.tokensPerSec, 86)
+    }
+
+    func testWireDecoderDecodesProviderAuthAndSessionDTOs() {
+        let rawProviders: [[String: Any]] = [
+            [
+                "providerId": "gemini",
+                "name": "Google Gemini",
+                "api": "gemini",
+                "connected": true,
+                "authMethod": "oauth_pkce",
+                "supportedAuth": "oauth_pkce",
+                "accountLabel": "dev@example.com",
+                "isBuiltin": true,
+                "isLocal": false,
+            ]
+        ]
+
+        let providers = WireDecoder.decode([ProviderAuthDTO].self, from: rawProviders)?.map { $0.toDomain() }
+        XCTAssertEqual(providers?.count, 1)
+        XCTAssertEqual(providers?.first?.providerId, "gemini")
+        XCTAssertEqual(providers?.first?.connected, true)
+        XCTAssertEqual(providers?.first?.accountLabel, "dev@example.com")
+
+        let rawSessions: [[String: Any]] = [
+            [
+                "id": "sess-123",
+                "title": "Audit Anvil",
+                "messageCount": 12,
+                "updatedAt": 1_700_000_000_000.0,
+                "model": "gemini/gemini-3.8-flash",
+                "originalModel": "gemini/gemini-3.8-flash",
+            ]
+        ]
+        let sessions = WireDecoder.decode([SessionDTO].self, from: rawSessions)?.map { $0.toDomain() }
+        XCTAssertEqual(sessions?.count, 1)
+        XCTAssertEqual(sessions?.first?.id, "sess-123")
+        XCTAssertEqual(sessions?.first?.shortModelLabel, "gemini-3.8-flash")
+
+        let rawTodos: [[String: Any]] = [
+            ["id": "1", "content": "Inspect auth flow", "status": "completed"],
+            ["id": "2", "content": "Implement token refresh", "status": "in_progress", "priority": "high"],
+            ["id": "3", "content": "Run unit tests", "status": "pending"],
+        ]
+        let steps = WireDecoder.decode([TodoItemDTO].self, from: rawTodos)?.map { $0.toDomain() }
+        XCTAssertEqual(steps?.count, 3)
+        XCTAssertEqual(steps?[0].status, "completed")
+        XCTAssertEqual(steps?[1].content, "Implement token refresh")
+        XCTAssertEqual(steps?[1].status, "in_progress")
+        XCTAssertEqual(steps?[2].status, "pending")
+    }
+
+    func testTurnLatencyFormatting() {
+        XCTAssertEqual(TurnLatencyStats.formatMs(nil), "—")
+        XCTAssertEqual(TurnLatencyStats.formatMs(240), "240ms")
+        XCTAssertEqual(TurnLatencyStats.formatMs(1850), "1.85s")
+    }
+
+    func testTranscriptBlockBuilderFoldsConsecutiveToolEntries() {
+        let now = Date()
+        let t1 = ToolExecution(id: "1", name: "read", target: "a.ts", status: "done", output: "ok", diff: nil, durationMs: 12)
+        let t2 = ToolExecution(id: "2", name: "bash", target: "npm test", status: "done", output: "pass", diff: nil, durationMs: 420)
+        let t3 = ToolExecution(id: "3", name: "edit", target: "a.ts", status: "done", output: "edited", diff: "+ok", durationMs: 8)
+
+        let entries: [ChatEntry] = [
+            ChatEntry(id: "u1", kind: .user(agent: "default", attachments: []), text: "Fix bug", timestamp: now),
+            ChatEntry(id: "e1", kind: .tool(t1), text: "", timestamp: now),
+            ChatEntry(id: "e2", kind: .tool(t2), text: "", timestamp: now),
+            ChatEntry(id: "a1", kind: .assistant(model: "gemini", thinking: "hmm"), text: "Done", timestamp: now),
+            ChatEntry(id: "e3", kind: .tool(t3), text: "", timestamp: now),
+        ]
+
+        let blocks = TranscriptBlockBuilder.build(from: entries)
+        XCTAssertEqual(blocks.count, 4)
+
+        if case .entry(let first) = blocks[0] {
+            XCTAssertEqual(first.id, "u1")
+        } else {
+            XCTFail("Expected user entry first")
+        }
+
+        if case .toolGroup(_, let grouped) = blocks[1] {
+            XCTAssertEqual(grouped.map(\.name), ["read", "bash"])
+        } else {
+            XCTFail("Expected grouped tool block second")
+        }
+
+        if case .entry(let third) = blocks[2] {
+            XCTAssertEqual(third.id, "a1")
+        } else {
+            XCTFail("Expected assistant entry third")
+        }
+
+        if case .toolGroup(_, let single) = blocks[3] {
+            XCTAssertEqual(single.map(\.name), ["edit"])
+        } else {
+            XCTFail("Expected single tool group fourth")
+        }
+    }
+}

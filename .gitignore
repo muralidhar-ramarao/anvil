@@ -1,7 +1,9 @@
 node_modules/
 dist/
 native/anvil-core/target/
+native/anvil-core/Cargo.lock
 apps/AnvilMac/.build/
+apps/AnvilMac/.swiftpm/
 apps/AnvilMac/build/
 *.log
 .DS_Store

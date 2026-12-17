@@ -13,6 +13,11 @@ let package = Package(
         .executableTarget(
             name: "AnvilMac",
             path: "Sources/AnvilMac"
+        ),
+        .testTarget(
+            name: "AnvilMacTests",
+            dependencies: ["AnvilMac"],
+            path: "Tests/AnvilMacTests"
         )
     ]
 )

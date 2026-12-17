@@ -78,14 +78,19 @@ describe("Slash Commands (/context, /statusline, /status, /tools, /clear, /expor
     expect(expRes.output).toContain("Exported 2 message(s)");
     expect(fs.readFileSync(exportPath, "utf8")).toContain("Here is the architecture summary.");
 
-    // /clear vs /clear all
-    const clearScreen = await executeSlashCommand("/clear", runtime, () => {});
-    expect(clearScreen.action).toBe("clear");
+    // /clear screen (display only) vs /clear (wipes current session context in-place)
     const prevId = runtime.session.id;
+    const clearScreen = await executeSlashCommand("/clear screen", runtime, () => {});
+    expect(clearScreen.action).toBe("clear");
+    expect(runtime.session.id).toBe(prevId);
+    expect(runtime.session.getContextMessages().length).toBe(2);
 
-    const clearAll = await executeSlashCommand("/clear all", runtime, () => {});
-    expect(clearAll.action).toBe("clear");
-    expect(runtime.session.id).not.toBe(prevId);
+    const clearCtx = await executeSlashCommand("/clear", runtime, () => {});
+    expect(clearCtx.action).toBe("clear");
+    expect(runtime.session.id).toBe(prevId);
+    expect(runtime.session.getContextMessages()).toHaveLength(0);
+    expect(runtime.session.getAllActiveMessages()).toHaveLength(0);
+    expect(runtime.session.getTotalUsage().inputTokens).toBe(0);
 
     await runtime.shutdown();
   });

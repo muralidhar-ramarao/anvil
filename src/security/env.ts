@@ -16,6 +16,8 @@ const SENSITIVE_ENV_PATTERNS = [
   /^GROQ_/i,
   /^XAI_/i,
   /^TOGETHER_/i,
+  /^ANVIL_AUTH_/i,
+  /^ANVIL_.*OAUTH/i,
   /^AWS_/i,
   /^GITHUB_TOKEN$/i,
   /^GH_TOKEN$/i,

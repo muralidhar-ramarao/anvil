@@ -74,6 +74,7 @@ function matchesRule(
 
 export class PermissionEngine {
   private sessionRules: PermissionRule[] = [];
+  private persistAllowHandler?: (rule: PermissionRule) => void;
   private yolo: boolean;
   private cwd?: string;
 
@@ -112,6 +113,10 @@ export class PermissionEngine {
 
   getSessionRules(): PermissionRule[] {
     return [...this.sessionRules];
+  }
+
+  setPersistAllowHandler(handler: (rule: PermissionRule) => void): void {
+    this.persistAllowHandler = handler;
   }
 
   /**
@@ -240,6 +245,13 @@ export class PermissionEngine {
     if (decision.allowed) {
       if (decision.scope === "session") {
         this.addSessionRule({ tool: request.tool, action: "allow" });
+      } else if (decision.scope === "always") {
+        const rule: PermissionRule = decision.pattern
+          ? { tool: request.tool, pattern: decision.pattern, action: "allow" }
+          : { tool: request.tool, action: "allow" };
+        this.addSessionRule(rule);
+        this.configRules = [rule, ...this.configRules];
+        this.persistAllowHandler?.(rule);
       } else if (decision.scope === "pattern") {
         this.addSessionRule({
           tool: request.tool,

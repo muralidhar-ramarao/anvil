@@ -132,4 +132,36 @@ describe("PermissionEngine & Plan/Build Agent Rules", () => {
     expect(second.allowed).toBe(true);
     expect(promptCalls).toBe(1);
   });
+
+  it("persists always-scoped approvals across session resets via persist handler", async () => {
+    const engine = new PermissionEngine([{ tool: "bash", action: "ask" }], false);
+    const persisted: Array<{ tool: string; action: string }> = [];
+    engine.setPersistAllowHandler((rule) => {
+      persisted.push({ tool: rule.tool, action: rule.action });
+    });
+
+    let promptCalls = 0;
+    const prompter = async () => {
+      promptCalls++;
+      return { allowed: true, scope: "always" as const };
+    };
+
+    const first = await engine.check(
+      { tool: "bash", target: "npm test", input: {}, description: "bash npm test" },
+      undefined,
+      prompter
+    );
+    expect(first.allowed).toBe(true);
+    expect(persisted).toEqual([{ tool: "bash", action: "allow" }]);
+
+    // Even after session rules are cleared, the permanent rule remains active
+    engine.clearSessionRules();
+    const second = await engine.check(
+      { tool: "bash", target: "npm run build", input: {}, description: "bash npm run build" },
+      undefined,
+      prompter
+    );
+    expect(second.allowed).toBe(true);
+    expect(promptCalls).toBe(1);
+  });
 });

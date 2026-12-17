@@ -48,8 +48,16 @@ export class SessionStore {
   private title = "New Session";
   private createdAt = Date.now();
   private updatedAt = Date.now();
+  private originalModel?: string;
+  private stickyModel?: string;
+  private stickyAgent?: string;
 
-  constructor(cwd: string, sessionId?: string, customDir?: string) {
+  constructor(
+    cwd: string,
+    sessionId?: string,
+    customDir?: string,
+    initialMeta?: { model?: string; agent?: string }
+  ) {
     this.cwd = path.resolve(cwd);
     this.id = sessionId || generateSessionUuid();
     const sessionsDir =
@@ -60,6 +68,9 @@ export class SessionStore {
     if (fs.existsSync(this.filePath)) {
       this.loadFromDisk();
     } else {
+      this.originalModel = initialMeta?.model;
+      this.stickyModel = initialMeta?.model;
+      this.stickyAgent = initialMeta?.agent;
       this.appendNode({
         id: generateId("meta"),
         parentId: null,
@@ -69,6 +80,8 @@ export class SessionStore {
           sessionId: this.id,
           cwd: this.cwd,
           title: this.title,
+          ...(this.stickyModel ? { model: this.stickyModel, originalModel: this.originalModel } : {}),
+          ...(this.stickyAgent ? { agent: this.stickyAgent } : {}),
         },
       });
       try {
@@ -82,6 +95,9 @@ export class SessionStore {
   private loadFromDisk(): void {
     const raw = fs.readFileSync(this.filePath, "utf8");
     const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    let inferredAssistantModel: string | undefined;
+    let firstAssistantModel: string | undefined;
+
     for (const line of lines) {
       try {
         const node = JSON.parse(line) as SessionNode;
@@ -94,9 +110,35 @@ export class SessionStore {
           if (typeof node.metadata?.title === "string") {
             this.title = node.metadata.title;
           }
+          if (typeof node.metadata?.originalModel === "string") {
+            this.originalModel = node.metadata.originalModel;
+          }
+          if (typeof node.metadata?.model === "string") {
+            this.stickyModel = node.metadata.model;
+            if (!this.originalModel) this.originalModel = node.metadata.model;
+          }
+          if (typeof node.metadata?.agent === "string") {
+            this.stickyAgent = node.metadata.agent;
+          }
         }
-        if (node.type === "message" && node.message?.usage) {
-          this.accumulateUsage(node.message.usage);
+        if (node.type === "model_change" && typeof node.model === "string" && node.model.trim()) {
+          this.stickyModel = node.model;
+          if (!this.originalModel) {
+            this.originalModel = node.previousModel || node.model;
+          }
+        }
+        if (node.type === "message" && node.message) {
+          if (node.message.usage) {
+            this.accumulateUsage(node.message.usage);
+          }
+          if (node.message.role === "assistant" && node.message.model) {
+            const spec =
+              node.message.provider && !node.message.model.includes("/")
+                ? `${node.message.provider}/${node.message.model}`
+                : node.message.model;
+            if (!firstAssistantModel) firstAssistantModel = spec;
+            inferredAssistantModel = spec;
+          }
         }
         if (node.type === "checkpoint" && node.snapshots?.length) {
           this.undoStack.push(node.snapshots);
@@ -104,6 +146,13 @@ export class SessionStore {
       } catch {
         // skip corrupted JSONL line
       }
+    }
+
+    if (!this.stickyModel && inferredAssistantModel) {
+      this.stickyModel = inferredAssistantModel;
+    }
+    if (!this.originalModel && (firstAssistantModel || this.stickyModel)) {
+      this.originalModel = firstAssistantModel || this.stickyModel;
     }
   }
 
@@ -138,6 +187,14 @@ export class SessionStore {
         this.title = firstText.slice(0, 72).replace(/\s+/g, " ");
       }
     }
+    if (message.role === "assistant" && message.model) {
+      const spec =
+        message.provider && !message.model.includes("/")
+          ? `${message.provider}/${message.model}`
+          : message.model;
+      if (!this.originalModel) this.originalModel = spec;
+      this.stickyModel = spec;
+    }
     if (message.usage) {
       this.accumulateUsage(message.usage);
     }
@@ -148,6 +205,89 @@ export class SessionStore {
       type: "message",
       message,
     });
+  }
+
+  recordModelChange(model: string, previousModel?: string): SessionNode | null {
+    const trimmed = model.trim();
+    if (!trimmed) return null;
+    if (this.stickyModel === trimmed) return null;
+    const prev = previousModel ?? this.stickyModel;
+    if (!this.originalModel) {
+      this.originalModel = prev || trimmed;
+    }
+    this.stickyModel = trimmed;
+    return this.appendNode({
+      id: generateId("mdl"),
+      parentId: this.headId,
+      timestamp: Date.now(),
+      type: "model_change",
+      model: trimmed,
+      ...(prev ? { previousModel: prev } : {}),
+    });
+  }
+
+  getStickyModel(): string | undefined {
+    return this.stickyModel;
+  }
+
+  getOriginalModel(): string | undefined {
+    return this.originalModel;
+  }
+
+  /**
+   * Clears all messages, checkpoints, and usage in the current session in-place
+   * while keeping the same session ID and active model.
+   */
+  clearInPlace(activeModel?: string, activeAgent?: string): void {
+    const now = Date.now();
+    this.nodes.clear();
+    this.orderedIds = [];
+    this.headId = null;
+    this.undoStack = [];
+    this.redoStack = [];
+    this.todos = [];
+    this.totalUsage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0,
+    };
+    this.title = "New Session";
+    this.updatedAt = now;
+    if (activeModel) {
+      this.stickyModel = activeModel;
+      this.originalModel = activeModel;
+    }
+    if (activeAgent) {
+      this.stickyAgent = activeAgent;
+    }
+
+    const metaNode: SessionNode = {
+      id: generateId("meta"),
+      parentId: null,
+      timestamp: this.createdAt,
+      type: "metadata",
+      metadata: {
+        sessionId: this.id,
+        cwd: this.cwd,
+        title: this.title,
+        ...(this.stickyModel ? { model: this.stickyModel, originalModel: this.originalModel } : {}),
+        ...(this.stickyAgent ? { agent: this.stickyAgent } : {}),
+      },
+    };
+    this.nodes.set(metaNode.id, metaNode);
+    this.orderedIds.push(metaNode.id);
+    this.headId = metaNode.id;
+    fs.writeFileSync(this.filePath, `${JSON.stringify(metaNode)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    try {
+      fs.chmodSync(this.filePath, 0o600);
+    } catch {
+      // ignore on non-POSIX filesystems
+    }
   }
 
   addCompaction(summary: string): SessionNode {
@@ -465,6 +605,9 @@ export class SessionStore {
       updatedAt: this.updatedAt,
       messageCount: this.getAllActiveMessages().length,
       headId: this.headId,
+      model: this.stickyModel,
+      originalModel: this.originalModel,
+      agent: this.stickyAgent,
       filePath: this.filePath,
     };
   }
@@ -472,22 +615,67 @@ export class SessionStore {
   static listSessions(cwd: string, customDir?: string): SessionSummary[] {
     const dir = customDir || path.join(getDataDir(), "sessions", projectHash(cwd));
     if (!fs.existsSync(dir)) return [];
-    const files = fs
-      .readdirSync(dir)
-      .filter((f) => f.endsWith(".jsonl"))
-      .map((f) => path.join(dir, f));
+
+    const indexPath = path.join(dir, ".sessions-index.json");
+    interface CachedIndexEntry {
+      mtimeMs: number;
+      size: number;
+      summary: SessionSummary;
+    }
+    let cache: Record<string, CachedIndexEntry> = {};
+    try {
+      if (fs.existsSync(indexPath)) {
+        const parsed = JSON.parse(fs.readFileSync(indexPath, "utf8")) as {
+          version?: number;
+          entries?: Record<string, CachedIndexEntry>;
+        };
+        if (parsed.version === 1 && parsed.entries && typeof parsed.entries === "object") {
+          cache = parsed.entries;
+        }
+      }
+    } catch {
+      cache = {};
+    }
+
+    const fileNames = fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+    const presentSet = new Set(fileNames);
+    let cacheDirty = false;
+    for (const key of Object.keys(cache)) {
+      if (!presentSet.has(key)) {
+        delete cache[key];
+        cacheDirty = true;
+      }
+    }
 
     const summaries: SessionSummary[] = [];
-    for (const file of files) {
+    for (const fileName of fileNames) {
+      const file = path.join(dir, fileName);
       try {
+        const stat = fs.statSync(file);
+        const cached = cache[fileName];
+        if (
+          cached &&
+          cached.mtimeMs === stat.mtimeMs &&
+          cached.size === stat.size &&
+          cached.summary
+        ) {
+          summaries.push({ ...cached.summary, cwd, filePath: file });
+          continue;
+        }
+
         const raw = fs.readFileSync(file, "utf8");
         const lines = raw.split(/\r?\n/).filter(Boolean);
         let id = path.basename(file, ".jsonl");
         let title = "Session";
-        let createdAt = fs.statSync(file).birthtimeMs;
-        let updatedAt = fs.statSync(file).mtimeMs;
+        let createdAt = stat.birthtimeMs;
+        let updatedAt = stat.mtimeMs;
         let messageCount = 0;
         let headId: string | null = null;
+        let stickyModel: string | undefined;
+        let originalModel: string | undefined;
+        let stickyAgent: string | undefined;
+        let firstAssistantModel: string | undefined;
+        let lastAssistantModel: string | undefined;
 
         for (const line of lines) {
           const node = JSON.parse(line) as SessionNode;
@@ -496,9 +684,30 @@ export class SessionStore {
           if (node.type === "metadata") {
             if (typeof node.metadata?.sessionId === "string") id = node.metadata.sessionId;
             if (typeof node.metadata?.title === "string") title = node.metadata.title;
+            if (typeof node.metadata?.originalModel === "string") {
+              originalModel = node.metadata.originalModel;
+            }
+            if (typeof node.metadata?.model === "string") {
+              stickyModel = node.metadata.model;
+              if (!originalModel) originalModel = node.metadata.model;
+            }
+            if (typeof node.metadata?.agent === "string") {
+              stickyAgent = node.metadata.agent;
+            }
             createdAt = node.timestamp;
+          } else if (node.type === "model_change" && typeof node.model === "string") {
+            stickyModel = node.model;
+            if (!originalModel) originalModel = node.previousModel || node.model;
           } else if (node.type === "message" && node.message) {
             messageCount++;
+            if (node.message.role === "assistant" && node.message.model) {
+              const spec =
+                node.message.provider && !node.message.model.includes("/")
+                  ? `${node.message.provider}/${node.message.model}`
+                  : node.message.model;
+              if (!firstAssistantModel) firstAssistantModel = spec;
+              lastAssistantModel = spec;
+            }
             if (title === "New Session" || title === "Session") {
               const t = node.message.content.find((p) => p.type === "text")?.text?.trim();
               if (t && node.message.role === "user") {
@@ -507,7 +716,9 @@ export class SessionStore {
             }
           }
         }
-        summaries.push({
+        const effectiveModel = stickyModel ?? lastAssistantModel;
+        const effectiveOriginal = originalModel ?? firstAssistantModel ?? effectiveModel;
+        const summary: SessionSummary = {
           id,
           title,
           cwd,
@@ -515,10 +726,28 @@ export class SessionStore {
           updatedAt,
           messageCount,
           headId,
+          model: effectiveModel,
+          originalModel: effectiveOriginal,
+          agent: stickyAgent,
           filePath: file,
-        });
+        };
+        summaries.push(summary);
+        cache[fileName] = { mtimeMs: stat.mtimeMs, size: stat.size, summary };
+        cacheDirty = true;
       } catch {
         // skip unreadable session
+      }
+    }
+
+    if (cacheDirty) {
+      try {
+        fs.writeFileSync(
+          indexPath,
+          JSON.stringify({ version: 1, entries: cache }),
+          { encoding: "utf8", mode: 0o600 }
+        );
+      } catch {
+        // ignore index cache write failures
       }
     }
 

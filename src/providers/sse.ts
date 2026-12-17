@@ -69,7 +69,14 @@ export function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || status === 529;
 }
 
-export function resolveApiKey(config: { apiKey?: string; apiKeyEnv?: string }): string | undefined {
+import { getProviderCredential } from "./auth-store.js";
+
+export function resolveApiKey(config: { id?: string; apiKey?: string; apiKeyEnv?: string }): string | undefined {
+  if (config.id) {
+    const stored = getProviderCredential(config.id);
+    if (stored?.apiKey && stored.apiKey.trim() !== "") return stored.apiKey.trim();
+    if (stored?.accessToken && stored.accessToken.trim() !== "") return stored.accessToken.trim();
+  }
   if (config.apiKey && config.apiKey.trim() !== "") return config.apiKey;
   if (config.apiKeyEnv) {
     const val = process.env[config.apiKeyEnv];

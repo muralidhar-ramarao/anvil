@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parse as parseJsonc } from "jsonc-parser";
-import type { AgentProfile, PermissionRule } from "../types.js";
+import type { AgentProfile, ModelRole, PermissionRule, ProviderConfig } from "../types.js";
 import { getGlobalConfigDir } from "./loader.js";
 
 export interface McpServerSettingOverride {
@@ -11,9 +11,16 @@ export interface McpServerSettingOverride {
 }
 
 export interface AnvilSettingsFile {
+  defaultModel?: string;
+  roles?: Partial<Record<ModelRole, string>>;
+  fallbacks?: string[];
+  aliases?: Record<string, string>;
+  providers?: Record<string, Partial<ProviderConfig>>;
   permissions?: PermissionRule[];
   mcpServers?: Record<string, McpServerSettingOverride>;
   agents?: Record<string, Partial<AgentProfile>>;
+  disabledExtensions?: string[];
+  skills?: Record<string, { enabled?: boolean }>;
 }
 
 export function getGlobalSettingsPath(): string {

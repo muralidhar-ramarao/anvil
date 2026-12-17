@@ -1,7 +1,5 @@
 import { execSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import {
   AgentRegistry,
@@ -9,6 +7,7 @@ import {
   isExecutionMode,
 } from "../agents/registry.js";
 import { loadConfig } from "../config/loader.js";
+import { updateSettingsFile } from "../config/settings-store.js";
 import { ExtensionHost, type LoadedExtensionInfo } from "../extensions/host.js";
 import { McpManager } from "../mcp/manager.js";
 import { getNativeBridge, type NativeBridge } from "../native/bridge.js";
@@ -17,21 +16,29 @@ import {
   type PermissionPrompter,
 } from "../permissions/engine.js";
 import { type FallbackNotice, ModelRouter } from "../providers/router.js";
-import {
-  isPathInsideWorkspace,
-  isSensitiveHostPath,
-} from "../security/paths.js";
 import { trustWorkspace, untrustWorkspace } from "../security/trust.js";
 import { generateId, SessionStore } from "../session/store.js";
+import { SkillRegistry } from "../skills/registry.js";
 import { createBuiltinTools } from "../tools/builtin.js";
 import { ToolRegistry } from "../tools/registry.js";
+import { compactConversation } from "./compactor.js";
+import { LatencyTracker } from "./latency.js";
+import {
+  buildSystemPrompt as buildSystemPromptText,
+  computeContextBreakdown,
+  expandPromptMentions as expandPromptReferences,
+  type ContextBreakdown,
+} from "./prompt-builder.js";
 import type {
   AgentProfile,
   AnvilConfig,
+  BrowserCommandPayload,
+  BrowserCommandResult,
   ContentPart,
   EffortLevel,
   ExecutionMode,
   FileSnapshot,
+  LatencySummary,
   Message,
   ModelCallParams,
   ModelRole,
@@ -40,6 +47,7 @@ import type {
   TokenUsage,
   ToolResult,
   ToolUsePart,
+  TurnLatencyMetrics,
 } from "../types.js";
 
 const EFFORT_BUDGET_MAP: Record<EffortLevel, number> = {
@@ -73,7 +81,14 @@ export interface RuntimeEventMap {
   "turn_start": { prompt: string; agent: string; model: string };
   "text_delta": { text: string };
   "thinking_delta": { thinking: string };
-  "stream_metrics": { tokensPerSec: number };
+  "stream_metrics": {
+    tokensPerSec: number;
+    ttftMs?: number;
+    firstTextMs?: number;
+    httpHeadersMs?: number;
+    preflightMs?: number;
+    elapsedMs?: number;
+  };
   "fallback": FallbackNotice;
   "tool_start": {
     id: string;
@@ -92,7 +107,12 @@ export interface RuntimeEventMap {
     denied?: boolean;
   };
   "message_complete": { message: Message };
-  "turn_end": { aborted: boolean; usage?: TokenUsage; tokensPerSec?: number };
+  "turn_end": {
+    aborted: boolean;
+    usage?: TokenUsage;
+    tokensPerSec?: number;
+    latency?: TurnLatencyMetrics;
+  };
   "todos_updated": { todos: TodoItem[] };
   "mcp_updated": { servers: McpServerState[] };
   "state_changed": {
@@ -119,16 +139,23 @@ export class AnvilRuntime extends EventEmitter {
   readonly mcp: McpManager;
   readonly extensions: ExtensionHost;
   readonly agents: AgentRegistry;
+  readonly skills: SkillRegistry;
   readonly tools: ToolRegistry;
   readonly permissions: PermissionEngine;
+  readonly latency: LatencyTracker;
   session: SessionStore;
 
+  private defaultModelSpec: string;
   private activeModel: string;
   private activeMode: ExecutionMode;
   private activeAgentName: string;
   private effortLevel: EffortLevel;
   private effortExplicit = false;
   private prompter?: PermissionPrompter;
+  private browserHandler?: (
+    cmd: BrowserCommandPayload,
+    signal: AbortSignal
+  ) => Promise<BrowserCommandResult>;
   private activeAbortController: AbortController | null = null;
   private isRunning = false;
   private readonly options: RuntimeOptions;
@@ -154,7 +181,8 @@ export class AnvilRuntime extends EventEmitter {
     this.untrustedSkipped = loaded.untrustedSkipped;
     this.mcpServerSources = loaded.mcpServerSources;
 
-    this.activeModel = this.config.roles.default || this.config.defaultModel;
+    this.defaultModelSpec = this.config.roles.default || this.config.defaultModel;
+    this.activeModel = this.defaultModelSpec;
     if (isExecutionMode(this.config.defaultAgent)) {
       this.activeMode = this.config.defaultAgent;
       this.activeAgentName = "default";
@@ -177,6 +205,7 @@ export class AnvilRuntime extends EventEmitter {
       this.workspaceTrusted
     );
     this.agents = new AgentRegistry(this.cwd, this.config);
+    this.skills = new SkillRegistry(this.cwd, this.config);
     this.tools = new ToolRegistry(
       createBuiltinTools({ useNativePty: () => this.config.useNativePty })
     );
@@ -185,7 +214,49 @@ export class AnvilRuntime extends EventEmitter {
       this.config.yolo,
       this.cwd
     );
-    this.session = new SessionStore(this.cwd, options.sessionId);
+    this.permissions.setPersistAllowHandler((rule) => {
+      try {
+        updateSettingsFile("global", this.cwd, (cur) => {
+          const existing = cur.permissions ?? [];
+          const duplicate = existing.some(
+            (r) =>
+              r.tool === rule.tool &&
+              (r.pattern ?? "") === (rule.pattern ?? "") &&
+              r.action === rule.action
+          );
+          if (duplicate) return cur;
+          return {
+            ...cur,
+            permissions: [rule, ...existing],
+          };
+        });
+        this.config.permissions = [rule, ...this.config.permissions];
+      } catch (err) {
+        this.emit("log", {
+          message: `Could not persist permanent permission rule for ${rule.tool}: ${err instanceof Error ? err.message : String(err)}`,
+          level: "warn",
+        });
+      }
+    });
+    this.latency = new LatencyTracker();
+    this.session = new SessionStore(
+      this.cwd,
+      options.sessionId,
+      undefined,
+      options.sessionId ? undefined : { model: this.activeModel, agent: this.activeAgentName }
+    );
+
+    if (options.sessionId) {
+      const sticky = this.session.getStickyModel();
+      if (options.cliOverrides?.defaultModel) {
+        this.activeModel = options.cliOverrides.defaultModel;
+        this.session.recordModelChange(this.activeModel, sticky);
+      } else if (sticky) {
+        this.activeModel = sticky;
+      } else {
+        this.session.recordModelChange(this.activeModel);
+      }
+    }
 
     this.gitBranch = detectGitBranch(this.cwd);
 
@@ -274,6 +345,12 @@ export class AnvilRuntime extends EventEmitter {
     this.prompter = prompter;
   }
 
+  setBrowserHandler(
+    handler?: (cmd: BrowserCommandPayload, signal: AbortSignal) => Promise<BrowserCommandResult>
+  ): void {
+    this.browserHandler = handler;
+  }
+
   getModelForRole(role: ModelRole): string {
     const mapped = this.config.roles[role];
     if (mapped) return this.router.resolveSpec(mapped).spec;
@@ -305,8 +382,14 @@ export class AnvilRuntime extends EventEmitter {
   setActiveModel(modelSpec: string): void {
     const asRole = this.config.roles[modelSpec as ModelRole];
     const resolved = this.router.resolveSpec(asRole ?? modelSpec);
+    const prev = this.activeModel;
     this.activeModel = resolved.spec;
+    this.session.recordModelChange(resolved.spec, prev);
     this.emitStateChanged();
+  }
+
+  getDefaultModel(): string {
+    return this.defaultModelSpec;
   }
 
   getActiveMode(): ExecutionMode {
@@ -390,6 +473,10 @@ export class AnvilRuntime extends EventEmitter {
     return this.gitBranch;
   }
 
+  getLatencySummary(): LatencySummary {
+    return this.latency.getSummary();
+  }
+
   isBusy(): boolean {
     return this.isRunning;
   }
@@ -400,19 +487,47 @@ export class AnvilRuntime extends EventEmitter {
     }
   }
 
-  switchSession(sessionId?: string): SessionStore {
-    this.session = new SessionStore(this.cwd, sessionId);
+  switchSession(sessionId?: string, opts?: { overrideModel?: string }): SessionStore {
+    if (!sessionId) {
+      const targetModel = opts?.overrideModel
+        ? this.router.resolveSpec(opts.overrideModel).spec
+        : this.defaultModelSpec;
+      this.activeModel = targetModel;
+      this.session = new SessionStore(this.cwd, undefined, undefined, {
+        model: targetModel,
+        agent: this.activeAgentName,
+      });
+    } else {
+      this.session = new SessionStore(this.cwd, sessionId);
+      const sticky = this.session.getStickyModel();
+      if (opts?.overrideModel) {
+        const overrideSpec = this.router.resolveSpec(opts.overrideModel).spec;
+        this.activeModel = overrideSpec;
+        this.session.recordModelChange(overrideSpec, sticky);
+      } else if (sticky) {
+        this.activeModel = this.router.resolveSpec(sticky).spec;
+      } else {
+        this.activeModel = this.defaultModelSpec;
+        this.session.recordModelChange(this.activeModel);
+      }
+    }
     this.emit("todos_updated", { todos: this.session.getTodos() });
     this.emitStateChanged();
     return this.session;
+  }
+
+  clearCurrentSession(): void {
+    this.session.clearInPlace(this.getActiveModel(), this.activeAgentName);
+    this.emit("todos_updated", { todos: [] });
+    this.emitStateChanged();
   }
 
   deleteSession(sessionId: string): boolean {
     const deleted = SessionStore.deleteSession(this.cwd, sessionId);
     if (deleted && this.session.id === sessionId) {
       const remaining = SessionStore.listSessions(this.cwd);
-      this.session = new SessionStore(this.cwd, remaining[0]?.id);
-      this.emit("todos_updated", { todos: this.session.getTodos() });
+      this.switchSession(remaining[0]?.id);
+      return deleted;
     }
     this.emitStateChanged();
     return deleted;
@@ -433,9 +548,11 @@ export class AnvilRuntime extends EventEmitter {
     this.mcpServerSources = loaded.mcpServerSources;
     this.mcp.setSources(this.mcpServerSources);
     this.router.updateConfig(this.config);
+    this.defaultModelSpec = this.config.roles.default || this.config.defaultModel;
     this.permissions.updateConfigRules(this.config.permissions);
     this.extensions.updateConfig(this.config, this.workspaceTrusted);
     this.agents.updateConfig(this.config);
+    this.skills.updateConfig(this.config);
 
     const extInfo = await this.extensions.reload();
     for (const provider of this.extensions.getProviders()) {
@@ -457,240 +574,42 @@ export class AnvilRuntime extends EventEmitter {
     });
   }
 
-  /**
-   * Expands `@path/to/file` and `@mcp:server:uri` references in user prompts.
-   * Enforces workspace confinement and sensitive-path protection.
-   */
   async expandPromptMentions(prompt: string): Promise<{
     expandedPrompt: string;
     attachedLabels: string[];
   }> {
-    const attachments: string[] = [];
-    const attachedLabels: string[] = [];
-
-    // 1. @mcp:<server>:<uri>
-    const mcpRegex = /@mcp:([a-zA-Z0-9_-]+):([^\s]+)/g;
-    for (const match of prompt.matchAll(mcpRegex)) {
-      const [, server, uri] = match;
-      try {
-        const content = await this.mcp.readResource(server, uri);
-        attachments.push(
-          `<mcp_resource server="${server}" uri="${uri}">\n${content.slice(0, 20_000)}\n</mcp_resource>`
-        );
-        attachedLabels.push(`mcp:${server}:${uri}`);
-      } catch (err) {
-        this.emit("log", {
-          message: `Could not read @mcp:${server}:${uri}: ${err instanceof Error ? err.message : String(err)}`,
-          level: "warn",
-        });
-      }
-    }
-
-    // 2. @relative/file (confined to workspace & non-sensitive paths)
-    const fileRegex = /(?:^|\s)@((?!mcp:)[^\s,;:!?()[\]{}"']+)/g;
-    for (const match of prompt.matchAll(fileRegex)) {
-      const rawRef = match[1];
-      const fullPath = path.isAbsolute(rawRef)
-        ? rawRef
-        : path.resolve(this.cwd, rawRef);
-      if (isSensitiveHostPath(fullPath, this.cwd)) {
-        this.emit("log", {
-          message: `Blocked @${rawRef}: sensitive host path cannot be auto-attached.`,
-          level: "warn",
-        });
-        continue;
-      }
-      if (!isPathInsideWorkspace(this.cwd, fullPath)) {
-        this.emit("log", {
-          message: `Blocked @${rawRef}: path is outside workspace (${this.cwd}).`,
-          level: "warn",
-        });
-        continue;
-      }
-      if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
-        try {
-          const stat = fs.statSync(fullPath);
-          if (stat.size > 10 * 1024 * 1024) continue;
-          const content = fs.readFileSync(fullPath, "utf8");
-          const rel = path.relative(this.cwd, fullPath) || fullPath;
-          attachments.push(
-            `<attached_file path="${rel}">\n${content.slice(0, 24_000)}\n</attached_file>`
-          );
-          attachedLabels.push(rel);
-        } catch {
-          // skip unreadable file
-        }
-      }
-    }
-
-    if (attachments.length === 0) {
-      return { expandedPrompt: prompt, attachedLabels };
-    }
-    return {
-      expandedPrompt: `${prompt}\n\n${attachments.join("\n\n")}`,
-      attachedLabels,
-    };
-  }
-
-  /**
-   * Builds a byte-stable system prompt to maximize provider prompt-cache hit rates (~99%).
-   * Volatile fields (timestamps, live git diffs) are intentionally excluded from the cached prefix.
-   */
-  private buildSystemPrompt(agent: AgentProfile): string {
-    const sections: string[] = [agent.systemPrompt];
-
-    const envInfo = [
-      `Workspace: ${this.cwd}`,
-      `OS: ${os.platform()} ${os.arch()}`,
-      `Active agent: ${agent.name} (${agent.readOnly ? "read-only" : "read-write"})`,
-      `Native core: ${this.native.isAvailable() ? "Rust anvil-core (PTY/search/BM25)" : "Node.js fallback"}`,
-    ].join("\n");
-    sections.push(`## Environment\n${envInfo}`);
-
-    const deferMcp = this.tools.isMcpDeferred(
-      this.config.deferMcpTools,
-      this.config.deferToolsThreshold
-    );
-    if (deferMcp) {
-      const deferredNames = this.tools.getDeferredMcpCatalogSummary();
-      if (deferredNames.length > 0) {
-        sections.push(
-          `## Deferred MCP Tools (${deferredNames.length} available)\nCall \`tool_search\` with a keyword to load schemas on demand:\n${deferredNames.slice(0, 60).join(", ")}`
-        );
-      }
-    }
-
-    const mcpResources = this.mcp.getAllResources();
-    if (mcpResources.length > 0) {
-      const resList = mcpResources
-        .slice(0, 30)
-        .map((r) => `- ${r.server}: ${r.uri}${r.description ? ` — ${r.description}` : ""}`)
-        .join("\n");
-      sections.push(
-        `## Connected MCP Resources\nYou can read these via \`mcp_read_resource\`:\n${resList}`
-      );
-    }
-
-    if (this.projectInstructions.trim()) {
-      sections.push(`## Project Instructions\n${this.projectInstructions}`);
-    }
-
-    return sections.join("\n\n");
-  }
-
-  /**
-   * Computes a detailed token breakdown across system prompt, tool schemas, and active messages.
-   */
-  getContextBreakdown(): {
-    modelSpec: string;
-    contextWindow: number;
-    autoCompactThreshold: number;
-    systemPromptTokens: number;
-    projectInstructionsTokens: number;
-    toolSchemasCount: number;
-    toolSchemasTokens: number;
-    deferredMcpCount: number;
-    userMessagesCount: number;
-    userTokens: number;
-    assistantMessagesCount: number;
-    assistantTokens: number;
-    toolResultsCount: number;
-    toolResultTokens: number;
-    totalEstimatedTokens: number;
-    percentUsed: number;
-    remainingTokens: number;
-    hasCompaction: boolean;
-    preCompactionDocsCount: number;
-  } {
-    const agent = this.getActiveAgent();
-    const modelSpec = this.getActiveModel();
-    const modelInfo = this.router.resolveSpec(modelSpec).info;
-    const contextWindow = Math.max(1, modelInfo.contextWindow);
-
-    const sysPrompt = this.buildSystemPrompt(agent);
-    const projectInstructionsTokens = Math.ceil(this.projectInstructions.length / 4);
-    const systemPromptTokens = Math.max(
-      0,
-      Math.ceil(sysPrompt.length / 4) - projectInstructionsTokens
-    );
-
-    const schemas = this.tools.toSchemas(agent, {
-      enableSessionRecall: this.session.hasCompaction(),
-      deferMcpMode: this.config.deferMcpTools,
-      deferThreshold: this.config.deferToolsThreshold,
+    return expandPromptReferences(prompt, {
+      cwd: this.cwd,
+      mcp: this.mcp,
+      skills: this.skills,
+      onLog: (message, level) => this.emit("log", { message, level }),
     });
-    const toolSchemasTokens = Math.ceil(JSON.stringify(schemas).length / 4);
-    const deferredMcpCount = this.tools.isMcpDeferred(
-      this.config.deferMcpTools,
-      this.config.deferToolsThreshold
-    )
-      ? this.tools.getDeferredMcpCatalogSummary().length
-      : 0;
+  }
 
-    let userMessagesCount = 0;
-    let userTokens = 0;
-    let assistantMessagesCount = 0;
-    let assistantTokens = 0;
-    let toolResultsCount = 0;
-    let toolResultTokens = 0;
+  private buildSystemPrompt(agent: AgentProfile): string {
+    return buildSystemPromptText(agent, {
+      cwd: this.cwd,
+      config: this.config,
+      projectInstructions: this.projectInstructions,
+      native: this.native,
+      tools: this.tools,
+      mcp: this.mcp,
+      skills: this.skills,
+    });
+  }
 
-    for (const msg of this.session.getContextMessages()) {
-      let chars = 0;
-      for (const p of msg.content) {
-        if (p.type === "text") chars += p.text.length;
-        else if (p.type === "thinking") chars += p.thinking.length;
-        else if (p.type === "tool_use") chars += p.name.length + JSON.stringify(p.input).length;
-        else if (p.type === "tool_result") chars += p.content.length;
-      }
-      const toks = Math.ceil(chars / 4);
-      if (msg.role === "user") {
-        userMessagesCount++;
-        userTokens += toks;
-      } else if (msg.role === "assistant") {
-        assistantMessagesCount++;
-        assistantTokens += toks;
-      } else if (msg.role === "tool") {
-        toolResultsCount += msg.content.filter((p) => p.type === "tool_result").length;
-        toolResultTokens += toks;
-      }
-    }
-
-    const totalEstimatedTokens =
-      systemPromptTokens +
-      projectInstructionsTokens +
-      toolSchemasTokens +
-      userTokens +
-      assistantTokens +
-      toolResultTokens;
-
-    const percentUsed = Math.min(100, Math.round((totalEstimatedTokens / contextWindow) * 100));
-    const remainingTokens = Math.max(0, contextWindow - totalEstimatedTokens);
-    const hasCompaction = this.session.hasCompaction();
-    const preCompactionDocsCount = hasCompaction
-      ? this.session.getPreCompactionDocs().length
-      : 0;
-
-    return {
-      modelSpec,
-      contextWindow,
-      autoCompactThreshold: this.config.autoCompactThreshold,
-      systemPromptTokens,
-      projectInstructionsTokens,
-      toolSchemasCount: schemas.length,
-      toolSchemasTokens,
-      deferredMcpCount,
-      userMessagesCount,
-      userTokens,
-      assistantMessagesCount,
-      assistantTokens,
-      toolResultsCount,
-      toolResultTokens,
-      totalEstimatedTokens,
-      percentUsed,
-      remainingTokens,
-      hasCompaction,
-      preCompactionDocsCount,
-    };
+  getContextBreakdown(): ContextBreakdown {
+    return computeContextBreakdown(this.getActiveAgent(), this.getActiveModel(), {
+      cwd: this.cwd,
+      config: this.config,
+      projectInstructions: this.projectInstructions,
+      native: this.native,
+      tools: this.tools,
+      mcp: this.mcp,
+      skills: this.skills,
+      router: this.router,
+      session: this.session,
+    });
   }
 
   /**
@@ -711,9 +630,21 @@ export class AnvilRuntime extends EventEmitter {
     const abortController = new AbortController();
     this.activeAbortController = abortController;
 
+    const turnStartedAt = Date.now();
     const turnSnapshots: FileSnapshot[] = [];
     let lastAssistantMessage: Message | undefined;
     let totalTurnUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+    let totalPreflightMs = 0;
+    let firstHttpHeadersMs: number | undefined;
+    let firstTtftMs: number | undefined;
+    let firstTextMs: number | undefined;
+    let totalThinkingMs = 0;
+    let totalStreamMs = 0;
+    let totalToolMs = 0;
+    let totalOutputTokens = 0;
+    let totalStreamChars = 0;
+    let completedSteps = 0;
+    let lastResolvedSpec = this.getActiveModel();
 
     try {
       const agent = this.getActiveAgent();
@@ -748,6 +679,7 @@ export class AnvilRuntime extends EventEmitter {
       for (let step = 0; step < this.config.maxTurns; step++) {
         if (abortController.signal.aborted) break;
 
+        const stepPrepStartedAt = step === 0 ? turnStartedAt : Date.now();
         const currentAgent = this.getActiveAgent();
         const currentModelSpec = this.getActiveModel();
         const resolvedModel = this.router.resolveSpec(currentModelSpec);
@@ -804,6 +736,7 @@ export class AnvilRuntime extends EventEmitter {
         callParams = beforeModel.params;
 
         const effectiveSpec = `${callParams.provider}/${callParams.model}`;
+        lastResolvedSpec = effectiveSpec;
 
         let textAccum = "";
         let thinkingAccum = "";
@@ -812,8 +745,16 @@ export class AnvilRuntime extends EventEmitter {
         let stepUsage: TokenUsage | undefined;
         let streamError: Error | undefined;
         const streamStartedAt = Date.now();
+        const stepPreflightMs = Math.max(0, streamStartedAt - stepPrepStartedAt);
+        totalPreflightMs += stepPreflightMs;
+        let stepHttpHeadersMs: number | undefined;
+        let stepTtftMs: number | undefined;
+        let stepFirstTextMs: number | undefined;
+        let stepThinkingStartedAt: number | undefined;
+        let stepThinkingEndedAt: number | undefined;
         let streamChars = 0;
         let lastMetricEmit = 0;
+        completedSteps++;
 
         for await (const ev of this.router.streamWithFallback(effectiveSpec, callParams, {
           onFallback: (notice) => {
@@ -826,23 +767,63 @@ export class AnvilRuntime extends EventEmitter {
         })) {
           if (abortController.signal.aborted) break;
 
+          const now = Date.now();
+          if (ev.type === "http_connected") {
+            stepHttpHeadersMs = ev.httpHeadersMs;
+            if (firstHttpHeadersMs === undefined) firstHttpHeadersMs = ev.httpHeadersMs;
+            this.emit("stream_metrics", {
+              tokensPerSec: 0,
+              httpHeadersMs: stepHttpHeadersMs,
+              preflightMs: stepPreflightMs,
+              elapsedMs: now - turnStartedAt,
+            });
+            continue;
+          }
+
           if (ev.type === "text_delta") {
+            if (stepTtftMs === undefined) {
+              stepTtftMs = now - streamStartedAt;
+              if (firstTtftMs === undefined) firstTtftMs = stepTtftMs;
+            }
+            if (stepFirstTextMs === undefined) {
+              stepFirstTextMs = now - streamStartedAt;
+              if (firstTextMs === undefined) firstTextMs = stepFirstTextMs;
+              if (stepThinkingStartedAt !== undefined && stepThinkingEndedAt === undefined) {
+                stepThinkingEndedAt = now;
+              }
+            }
             textAccum += ev.text;
             streamChars += ev.text.length;
             this.emit("text_delta", { text: ev.text });
           } else if (ev.type === "thinking_delta") {
             if (ev.thinking) {
+              if (stepTtftMs === undefined) {
+                stepTtftMs = now - streamStartedAt;
+                if (firstTtftMs === undefined) firstTtftMs = stepTtftMs;
+              }
+              if (stepThinkingStartedAt === undefined) {
+                stepThinkingStartedAt = now;
+              }
               thinkingAccum += ev.thinking;
               streamChars += ev.thinking.length;
               this.emit("thinking_delta", { thinking: ev.thinking });
             }
             if (ev.signature) thinkingSignature = ev.signature;
+          } else if (ev.type === "tool_call_start") {
+            if (stepTtftMs === undefined) {
+              stepTtftMs = now - streamStartedAt;
+              if (firstTtftMs === undefined) firstTtftMs = stepTtftMs;
+            }
+            if (stepThinkingStartedAt !== undefined && stepThinkingEndedAt === undefined) {
+              stepThinkingEndedAt = now;
+            }
           } else if (ev.type === "tool_call_end") {
             toolCalls.push({
               type: "tool_use",
               id: ev.id,
               name: ev.name,
               input: ev.input,
+              ...(ev.thoughtSignature ? { thoughtSignature: ev.thoughtSignature } : {}),
             });
           } else if (ev.type === "usage") {
             stepUsage = ev.usage;
@@ -856,20 +837,42 @@ export class AnvilRuntime extends EventEmitter {
             break;
           }
 
-          const now = Date.now();
           if (streamChars > 0 && now - lastMetricEmit > 250) {
             const elapsedSec = Math.max(0.1, (now - streamStartedAt) / 1000);
             const approxTokPerSec = Math.round((streamChars / 4) / elapsedSec);
-            this.emit("stream_metrics", { tokensPerSec: approxTokPerSec });
+            this.emit("stream_metrics", {
+              tokensPerSec: approxTokPerSec,
+              ttftMs: stepTtftMs,
+              firstTextMs: stepFirstTextMs,
+              httpHeadersMs: stepHttpHeadersMs,
+              preflightMs: stepPreflightMs,
+              elapsedMs: now - turnStartedAt,
+            });
             lastMetricEmit = now;
           }
         }
 
-        const totalElapsedSec = Math.max(0.1, (Date.now() - streamStartedAt) / 1000);
+        const stepEndedAt = Date.now();
+        const stepStreamMs = Math.max(0, stepEndedAt - streamStartedAt);
+        totalStreamMs += stepStreamMs;
+        if (stepThinkingStartedAt !== undefined) {
+          totalThinkingMs += Math.max(
+            0,
+            (stepThinkingEndedAt ?? stepEndedAt) - stepThinkingStartedAt
+          );
+        }
+        const totalElapsedSec = Math.max(0.1, stepStreamMs / 1000);
         const finalOutToks = stepUsage?.outputTokens || Math.ceil(streamChars / 4);
-        if (finalOutToks > 0) {
+        totalOutputTokens += finalOutToks;
+        totalStreamChars += streamChars;
+        if (finalOutToks > 0 || stepTtftMs !== undefined) {
           this.emit("stream_metrics", {
-            tokensPerSec: Math.round(finalOutToks / totalElapsedSec),
+            tokensPerSec: finalOutToks > 0 ? Math.round(finalOutToks / totalElapsedSec) : 0,
+            ttftMs: stepTtftMs,
+            firstTextMs: stepFirstTextMs,
+            httpHeadersMs: stepHttpHeadersMs,
+            preflightMs: stepPreflightMs,
+            elapsedMs: stepEndedAt - turnStartedAt,
           });
         }
 
@@ -1107,6 +1110,20 @@ export class AnvilRuntime extends EventEmitter {
                 return `Activated ${activated.length} MCP tool(s) for immediate use:\n` +
                   activated.map((t) => `- ${t.name}: ${t.description}`).join("\n");
               },
+              loadSkill: async (name) => {
+                const skill = this.skills.get(name);
+                if (!skill) {
+                  const avail = this.skills.listEnabled().map((s) => s.slug).join(", ");
+                  return `Skill "${name}" not found. Available skills: ${avail || "none"}`;
+                }
+                if (!skill.enabled) {
+                  return `Skill "${skill.slug}" is currently disabled in Settings.`;
+                }
+                return `# Skill: ${skill.name} (${skill.slug})\n\n${skill.instructions}`;
+              },
+              runBrowserAction: this.browserHandler
+                ? (cmd) => this.browserHandler!(cmd, abortController.signal)
+                : undefined,
             });
           } catch (err) {
             rawResult = {
@@ -1122,6 +1139,7 @@ export class AnvilRuntime extends EventEmitter {
           });
 
           const durationMs = Date.now() - startTime;
+          totalToolMs += durationMs;
           this.emit("tool_end", {
             id: tc.id,
             name: tc.name,
@@ -1164,9 +1182,39 @@ export class AnvilRuntime extends EventEmitter {
         aborted: abortController.signal.aborted,
       });
 
+      const totalMs = Math.max(0, Date.now() - turnStartedAt);
+      const effectiveOutTokens =
+        totalOutputTokens || totalTurnUsage.outputTokens || Math.ceil(totalStreamChars / 4);
+      const turnTokensPerSec =
+        effectiveOutTokens > 0 && totalStreamMs > 0
+          ? Math.round(effectiveOutTokens / Math.max(0.1, totalStreamMs / 1000))
+          : 0;
+
+      const turnLatency: TurnLatencyMetrics = {
+        model: lastResolvedSpec,
+        effort: this.effortLevel,
+        preflightMs: totalPreflightMs,
+        httpHeadersMs: firstHttpHeadersMs,
+        ttftMs: firstTtftMs,
+        firstTextMs,
+        thinkingMs: totalThinkingMs,
+        streamMs: totalStreamMs,
+        toolMs: totalToolMs,
+        totalMs,
+        steps: Math.max(1, completedSteps),
+        outputTokens: effectiveOutTokens,
+        tokensPerSec: turnTokensPerSec,
+        timestamp: Date.now(),
+      };
+      if (!abortController.signal.aborted) {
+        this.latency.record(turnLatency);
+      }
+
       this.emit("turn_end", {
         aborted: abortController.signal.aborted,
         usage: totalTurnUsage,
+        tokensPerSec: turnTokensPerSec,
+        latency: turnLatency,
       });
 
       return {
@@ -1233,6 +1281,7 @@ export class AnvilRuntime extends EventEmitter {
             id: ev.id,
             name: ev.name,
             input: ev.input,
+            ...(ev.thoughtSignature ? { thoughtSignature: ev.thoughtSignature } : {}),
           });
         } else if (ev.type === "error") {
           return `Subagent error: ${ev.error.message}`;
@@ -1347,76 +1396,13 @@ export class AnvilRuntime extends EventEmitter {
     return finalOutput || "(Subagent returned no output)";
   }
 
-  /**
-   * Compacts the active conversation branch using the LLM into a crisp summary node.
-   */
   async compact(focus?: string): Promise<string> {
-    const messages = this.session.getContextMessages();
-    if (messages.length < 3) {
-      return "Not enough conversation history to compact.";
-    }
-
-    const transcript = messages
-      .map((m) => {
-        const body = m.content
-          .map((p) => {
-            if (p.type === "text") return p.text;
-            if (p.type === "tool_use") return `[Tool call: ${p.name}(${JSON.stringify(p.input).slice(0, 200)})]`;
-            if (p.type === "tool_result") return `[Tool result (${p.toolName}): ${p.content.slice(0, 400)}]`;
-            return "";
-          })
-          .filter(Boolean)
-          .join("\n");
-        return `${m.role.toUpperCase()}: ${body}`;
-      })
-      .join("\n\n")
-      .slice(0, 60_000);
-
-    const compactPrompt = `Summarize this coding session concisely so work can continue seamlessly.
-Include:
-1. User's goals & constraints
-2. Key files read, created, or modified
-3. Important decisions, findings, and errors resolved
-4. Pending next steps
-${focus ? `\nExtra focus: ${focus}` : ""}
-
-Conversation:
-${transcript}`;
-
-    let summary = "";
-    const compactModel = this.config.roles.smol || this.getActiveModel();
-    try {
-      for await (const ev of this.router.streamWithFallback(compactModel, {
-        systemPrompt: "You are a precise technical summarizer.",
-        messages: [
-          {
-            id: generateId("cmp_req"),
-            role: "user",
-            content: [{ type: "text", text: compactPrompt }],
-            timestamp: Date.now(),
-          },
-        ],
-        tools: [],
-        maxTokens: 2048,
-      })) {
-        if (ev.type === "text_delta") summary += ev.text;
-      }
-    } catch {
-      // Fallback deterministic compaction if LLM unavailable
-      summary = `Compacted ${messages.length} messages. Last user request: ${
-        messages
-          .filter((m) => m.role === "user")
-          .slice(-1)[0]
-          ?.content.find((p) => p.type === "text")?.text ?? ""
-      }`;
-    }
-
-    if (!summary.trim()) {
-      summary = `Compacted ${messages.length} earlier messages.`;
-    }
-
-    this.session.addCompaction(summary.trim());
-    return summary.trim();
+    return compactConversation({
+      session: this.session,
+      router: this.router,
+      compactModel: this.config.roles.smol || this.getActiveModel(),
+      focus,
+    });
   }
 }
 

@@ -5,6 +5,8 @@ import path from "node:path";
 import { EXECUTION_MODES, isExecutionMode } from "../agents/registry.js";
 import { isPathInsideWorkspace, isSensitiveHostPath } from "../security/paths.js";
 import { SessionStore } from "../session/store.js";
+import { APP_VERSION } from "../version.js";
+import { formatDurationMs } from "./latency.js";
 import type { AnvilRuntime } from "./runtime.js";
 
 export type StatuslineMode = "full" | "compact" | "minimal" | "off";
@@ -29,17 +31,19 @@ export const BUILTIN_SLASH_COMMANDS: Array<{ name: string; usage: string; descri
   { name: "help", usage: "/help", description: "Show all commands and keybindings" },
   { name: "context", usage: "/context", description: "Visualize context window breakdown (system, tools, messages, headroom)" },
   { name: "statusline", usage: "/statusline [full|compact|minimal|off]", description: "Inspect or customize bottom statusline (cwd, tokens, cost, speed, MCP)" },
-  { name: "status", usage: "/status", description: "Show full session, model, MCP, Rust native, and token status" },
+  { name: "status", usage: "/status", description: "Show full session, model, MCP, Rust native, latency, and token status" },
+  { name: "latency", usage: "/latency", description: "Evaluate API latency breakdown (Preflight, HTTP/TLS, TTFT, Thinking, Stream, Total)" },
   { name: "trust", usage: "/trust", description: "Trust current workspace to enable project MCP servers, extensions, and rules" },
   { name: "untrust", usage: "/untrust", description: "Revoke trust for current workspace" },
   { name: "compact", usage: "/compact [focus]", description: "Compact conversation context (auto-enables BM25 session_recall)" },
-  { name: "clear", usage: "/clear [all]", description: "Clear screen display (or `/clear all` to also start a fresh session)" },
+  { name: "clear", usage: "/clear", description: "Clear current session messages & context in place (`/clear screen` for display only)" },
   { name: "model", usage: "/model [provider/model|alias|role]", description: "Switch model or open model picker" },
   { name: "models", usage: "/models", description: "List discovered models across all providers" },
   { name: "role", usage: "/role [default|plan|smol|slow] [model]", description: "View or assign per-role models (e.g. smol for subagents/compaction)" },
   { name: "native", usage: "/native", description: "Show Rust anvil-core native status (PTY, search, BM25)" },
   { name: "mode", usage: "/mode [build|plan|explore]", description: "Switch execution mode (or press Tab for BUILD/PLAN)" },
   { name: "agent", usage: "/agent [default|<custom>]", description: "Switch active agent profile (ReAct default or custom agents)" },
+  { name: "skills", usage: "/skills", description: "List available portable SKILL.md skills (invoke via @skill:<slug>)" },
   { name: "tools", usage: "/tools", description: "List active & deferred tools visible to the current agent" },
   { name: "mcp", usage: "/mcp [reload|resources|prompts|connect <name>|disconnect <name>]", description: "Inspect or hot-reload MCP servers" },
   { name: "reload", usage: "/reload", description: "Hot-reload config, extensions, hooks, and agents" },
@@ -283,20 +287,32 @@ export async function executeSlashCommand(
       const exts = runtime.extensions.getLoadedExtensions();
       const branch = runtime.getGitBranch();
 
+      const latencySummary = runtime.getLatencySummary();
+      const latencyLine = latencySummary.last
+        ? `TTFT ${formatDurationMs(latencySummary.last.ttftMs)} | HTTP ${formatDurationMs(latencySummary.last.httpHeadersMs)} | Total ${formatDurationMs(latencySummary.last.totalMs)} (avg TTFT ${formatDurationMs(latencySummary.avgTtftMs)})`
+        : "No completed turns yet";
+
       return {
         output: [
-          `Anvil v0.4.0 — Session Status`,
+          `Anvil v${APP_VERSION} — Session Status`,
           `  Session ID:   ${runtime.session.id}`,
           `  Workspace:    ${shortenHome(runtime.cwd)}${branch ? ` (branch: ${branch})` : ""}`,
           `  Mode / Agent: ${runtime.getActiveMode().toUpperCase()} / ${runtime.getActiveAgentRaw().name} (${runtime.getActiveAgent().readOnly ? "read-only" : "read-write"}) | YOLO: ${runtime.permissions.isYolo() ? "ON" : "OFF"}`,
-          `  Active Model: ${runtime.getActiveModel()}`,
+          `  Active Model: ${runtime.getActiveModel()} (effort: ${runtime.getEffort()})`,
           `  Native Core:  ${nativeSt.available ? `Rust anvil-core v${nativeSt.version} (${nativeSt.features.join(", ")})` : "Node.js fallback"}`,
           `  Context:      ${formatBar(b.percentUsed, 20)} (~${fmtTok(b.totalEstimatedTokens)}/${fmtTok(b.contextWindow)})`,
           `  Tokens Used:  in ${usage.inputTokens.toLocaleString()} | out ${usage.outputTokens.toLocaleString()} | cache ${(usage.cacheReadTokens ?? 0).toLocaleString()}`,
           `  Est. Cost:    $${(usage.costUsd ?? 0).toFixed(4)}`,
+          `  Latency:      ${latencyLine}`,
           `  MCP Servers:  ${mcpStates.filter((s) => s.status === "connected").length}/${mcpStates.length} connected (${runtime.mcp.getAllTools().length} tools)`,
           `  Extensions:   ${exts.filter((e) => e.status === "loaded").length} loaded`,
         ].join("\n"),
+      };
+    }
+
+    case "latency": {
+      return {
+        output: runtime.latency.formatReport(runtime.getActiveModel(), runtime.getEffort()),
       };
     }
 
@@ -655,9 +671,15 @@ export async function executeSlashCommand(
     }
 
     case "compact": {
+      const msgCount = runtime.session.getContextMessages().length;
+      if (msgCount < 3) {
+        return {
+          output: `Nothing to compact yet (need at least 3 messages in this session; currently ${msgCount}).`,
+        };
+      }
       const summary = await runtime.compact(args || undefined);
       return {
-        output: `Compacted conversation (session_recall BM25 tool is now active):\n${summary}`,
+        output: `Compacted ${msgCount} messages (session_recall BM25 tool is now active):\n${summary}`,
       };
     }
 
@@ -812,12 +834,32 @@ export async function executeSlashCommand(
       };
     }
 
-    case "clear": {
-      if (args.toLowerCase() === "all") {
-        const s = runtime.switchSession();
-        return { output: `Cleared screen and started fresh session ${s.id}.`, action: "clear" };
+    case "skills": {
+      const skills = runtime.skills.reload();
+      if (skills.length === 0) {
+        return {
+          output:
+            "No portable skills found. Add skills in Settings → Skills (⌘,) or save SKILL.md files in ~/.config/anvil/skills/ or .anvil/skills/.",
+        };
       }
-      return { action: "clear" };
+      const lines = [
+        `Portable Skills (${skills.length}):`,
+        ...skills.map(
+          (s) =>
+            `  ${s.enabled ? "●" : "○"} @skill:${s.slug.padEnd(22)} [${s.source}] ${s.description}`
+        ),
+        "",
+        "Tip: Mention @skill:<slug> in any prompt — works across every model.",
+      ];
+      return { output: lines.join("\n") };
+    }
+
+    case "clear": {
+      if (args.toLowerCase() === "screen") {
+        return { action: "clear" };
+      }
+      runtime.clearCurrentSession();
+      return { output: "Cleared current session messages and context.", action: "clear" };
     }
 
     case "exit":

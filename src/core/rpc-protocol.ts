@@ -19,6 +19,14 @@ export const RPC_CAPABILITIES = [
   "attachments",
   "heartbeat",
   "lightweight_state",
+  "sticky_models",
+  "provider_auth",
+  "models_config",
+  "plugins_crud",
+  "skills_crud",
+  "web_search",
+  "browser",
+  "model_health",
 ] as const;
 
 export type RpcCapability = (typeof RPC_CAPABILITIES)[number];
@@ -65,6 +73,8 @@ export const RPC_EVENT_NAMES = [
   "state_changed",
   "mcp_updated",
   "permission_request",
+  "provider_auth_updated",
+  "browser_command",
 ] as const;
 
 export type RpcEventName = (typeof RPC_EVENT_NAMES)[number];
@@ -160,11 +170,22 @@ export const RPC_PARAM_SCHEMAS = {
     decision: z
       .object({
         allowed: z.boolean(),
-        scope: z.enum(["once", "session", "pattern"]).optional(),
+        scope: z.enum(["once", "session", "always", "pattern"]).optional(),
         pattern: z.string().optional(),
         feedback: z.string().optional(),
       })
       .optional(),
+  }),
+  browser_result: z.object({
+    requestId: z.string().min(1, "requestId is required"),
+    ok: z.boolean(),
+    url: z.string().optional(),
+    title: z.string().optional(),
+    text: z.string().optional(),
+    elements: z.array(z.record(z.string(), z.unknown())).optional(),
+    screenshotPath: z.string().optional(),
+    note: z.string().optional(),
+    error: z.string().optional(),
   }),
   set_model: z.object({
     model: z.string().trim().min(1, "model is required"),
@@ -230,6 +251,7 @@ export const RPC_PARAM_SCHEMAS = {
   abort: z.object({}).passthrough(),
   switch_session: z.object({
     sessionId: z.string().min(1).optional(),
+    overrideModel: z.string().trim().min(1).optional(),
   }),
   delete_session: z.object({
     sessionId: z.string().trim().min(1, "sessionId is required"),
@@ -237,6 +259,115 @@ export const RPC_PARAM_SCHEMAS = {
   list_models: z.object({
     live: z.boolean().optional().default(true),
   }),
+  get_providers: z.object({}).passthrough(),
+  start_provider_auth: z.object({
+    providerId: z.string().trim().min(1, "providerId is required"),
+    clientId: z.string().optional(),
+    clientSecret: z.string().optional(),
+  }),
+  cancel_provider_auth: z.object({
+    flowId: z.string().optional(),
+  }),
+  set_provider_key: z.object({
+    providerId: z.string().trim().min(1, "providerId is required"),
+    apiKey: z.string().trim().min(1, "apiKey is required"),
+    accountLabel: z.string().optional(),
+    verify: z.boolean().optional().default(true),
+  }),
+  logout_provider: z.object({
+    providerId: z.string().trim().min(1, "providerId is required"),
+  }),
+  test_provider: z.object({
+    providerId: z.string().trim().min(1, "providerId is required"),
+  }),
+  check_model_health: z.object({
+    model: z.string().trim().min(1).optional(),
+    warmUp: z.boolean().optional().default(false),
+  }),
+  save_provider_config: z.object({
+    providerId: z.string().trim().min(1, "providerId is required"),
+    name: z.string().optional(),
+    api: z.enum(["anthropic", "openai-compatible", "gemini"]).optional(),
+    baseUrl: z.string().optional(),
+    defaultModel: z.string().optional(),
+    enabled: z.boolean().optional(),
+    headers: z.record(z.string(), z.string()).optional(),
+    customModels: z
+      .record(
+        z.string(),
+        z.object({
+          name: z.string().optional(),
+          contextWindow: z.number().int().positive().optional(),
+          maxOutputTokens: z.number().int().positive().optional(),
+          supportsThinking: z.boolean().optional(),
+          supportsVision: z.boolean().optional(),
+          supportsTools: z.boolean().optional(),
+        })
+      )
+      .optional(),
+  }),
+  delete_custom_provider: z.object({
+    providerId: z.string().trim().min(1, "providerId is required"),
+  }),
+  save_models_config: z.object({
+    defaultModel: z.string().trim().min(1).optional(),
+    roles: z
+      .object({
+        default: z.string().optional(),
+        plan: z.string().optional(),
+        smol: z.string().optional(),
+        slow: z.string().optional(),
+      })
+      .optional(),
+    fallbacks: z.array(z.string()).optional(),
+    aliases: z.record(z.string(), z.string()).optional(),
+  }),
+  get_plugins: z.object({}).passthrough(),
+  set_plugin_enabled: z.object({
+    name: z.string().trim().min(1, "Plugin name is required"),
+    enabled: z.boolean(),
+    scope: ScopeSchema.optional(),
+  }),
+  install_plugin: z.object({
+    sourcePath: z.string().trim().min(1, "sourcePath is required"),
+    scope: ScopeSchema.optional().default("global"),
+  }),
+  create_plugin: z.object({
+    name: z.string().trim().min(1, "Plugin name is required"),
+    scope: ScopeSchema.optional().default("global"),
+  }),
+  delete_plugin: z.object({
+    filePath: z.string().trim().min(1, "filePath is required"),
+  }),
+  reload_plugins: z.object({}).passthrough(),
+  get_skills: z.object({}).passthrough(),
+  save_skill: z.object({
+    name: z.string().trim().min(1, "Skill name is required"),
+    slug: z.string().optional(),
+    description: z.string().optional().default(""),
+    instructions: z.string().min(1, "Skill instructions are required"),
+    tags: z.array(z.string()).optional().default([]),
+    version: z.string().optional(),
+    scope: ScopeSchema.optional().default("global"),
+  }),
+  import_skill: z.object({
+    markdown: z.string().min(1, "Skill markdown is required"),
+    fallbackName: z.string().optional(),
+    scope: ScopeSchema.optional().default("global"),
+  }),
+  export_skill: z.object({
+    slug: z.string().trim().min(1, "Skill slug is required"),
+  }),
+  delete_skill: z.object({
+    slug: z.string().trim().min(1, "Skill slug is required"),
+    scope: ScopeSchema.optional().default("global"),
+  }),
+  set_skill_enabled: z.object({
+    slug: z.string().trim().min(1, "Skill slug is required"),
+    enabled: z.boolean(),
+    scope: ScopeSchema.optional(),
+  }),
+  trust_workspace: z.object({}).passthrough(),
   reload_mcp: z.object({
     server: z.string().min(1).optional(),
   }),
