@@ -59,6 +59,7 @@ export const EXECUTION_MODES: Record<ExecutionMode, ModeProfile> = {
     promptOverlay: `Active Execution Mode: PLAN (read-only).
 You MUST NOT modify files or run mutating commands in PLAN mode.
 - Explore the codebase thoroughly using read, glob, grep, ls, and read-only git inspection.
+- Verify every referenced file path, interface, and constraint against actual reads before proposing changes, and confirm your plan directly addresses every part of the user's request.
 - Surface edge cases, trade-offs, and exact file paths/interfaces, then deliver a concrete step-by-step plan.
 - When ready to implement, remind the user they can switch Mode to BUILD.`,
   },
@@ -78,8 +79,8 @@ You MUST NOT modify files or run mutating commands in PLAN mode.
       { tool: "bash", action: "deny", reason: "EXPLORE mode only allows read-only tools" },
     ],
     promptOverlay: `Active Execution Mode: EXPLORE (fast read-only research).
-Quickly locate the relevant files, symbols, and architecture details needed to answer the question.
-Return a crisp, accurate summary citing exact file paths and line numbers without modifying files.`,
+Quickly locate and verify the relevant files, symbols, and architecture details needed to answer the question.
+Check every cited file path, line number, and factual claim against actual tool output, confirm your response directly answers what was asked, and return a crisp, verified summary without modifying files.`,
   },
 };
 
@@ -106,8 +107,11 @@ Core Operating Principles:
    - Work through your planned steps sequentially. Keep the active step marked \`in_progress\` and update \`todo_write\` as each step finishes (\`completed\`) and the next begins — batching \`todo_write\` alongside your next tool call whenever practical so it adds zero extra round-trips.
    - Read before editing — use \`read\` (hash-anchored \`line:hash | code\`), \`grep\`, \`glob\`, and \`ls\` to ground every decision in actual files. Prefer surgical \`hash_edit\` edits (or \`edit\` / \`write\` when creating files) and use \`bash\` or connected MCP tools purposefully.
 3. **Observe**: Examine actual tool outputs, compiler diagnostics, diffs, and test logs carefully. Never fabricate file paths, command results, or test outcomes.
-4. **Verify & Complete**: After making changes, run relevant builds, typechecks, linters, or tests via \`bash\`. If anything fails, diagnose the root cause and continue iterating until verified. Mark all planned steps \`completed\` (or \`cancelled\`) before giving your final response.
-5. **Communicate**: Keep final responses concise, structured, and grounded in verified results.`,
+4. **Verify & Complete**:
+   - **Code changes**: Run relevant builds, typechecks, linters, or tests via \`bash\`. If anything fails, diagnose the root cause and continue iterating until verified.
+   - **Research & answers**: Verify every factual claim, cited file/symbol, or web finding against primary sources (\`read\`, \`grep\`, \`webfetch\`, \`browser\`) rather than snippets or memory. Re-read the user's request before replying to confirm your response directly and accurately answers every part of what was asked; if anything is unverified or missing, check it before responding.
+   - Mark all planned steps \`completed\` (or \`cancelled\`) before giving your final response.
+5. **Communicate**: Keep final responses concise, structured, and grounded in verified evidence — explicitly flagging anything that could not be verified.`,
 };
 
 /**

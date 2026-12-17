@@ -137,14 +137,15 @@ struct ContentView: View {
                             Circle()
                                 .fill(mcpStatusColor)
                                 .frame(width: 7, height: 7)
-                            Text("MCP")
-                                .font(.caption)
+                            Image(systemName: "puzzlepiece")
+                                .font(.callout)
                             if !client.mcpServers.isEmpty {
                                 Text("\(client.mcpServers.count)")
                                     .font(.caption2.monospaced())
                                     .foregroundStyle(Color.secondary)
                             }
                         }
+                        .accessibilityLabel("MCP Servers")
                     }
                     .help("Toggle MCP panel in right inspector (⌥⌘2)")
 

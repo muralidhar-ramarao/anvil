@@ -137,6 +137,15 @@ export function buildSystemPrompt(agent: AgentProfile, deps: SystemPromptDeps): 
   - Mark every step \`completed\` (or \`cancelled\`) before delivering your final answer.`);
   }
 
+  sections.push(`## Research & Response Verification
+- **Verify against primary sources**: Do not rely on memory, search snippets, or assumptions when tools can verify the truth. Open and inspect the actual files (\`read\`, \`grep\`) or primary web pages (\`webfetch\`, \`browser\`) to confirm facts, APIs, versions, specs, dates, symbols, and behavior before stating them.
+- **Cross-check research**: For external research or non-trivial technical claims, corroborate key details against authoritative or independent sources, check recency, and call out contradictions if sources disagree.
+- **Separate verified facts from gaps**: Cite only file paths, line numbers, symbols, commands, and URLs you actually observed in tool output. If something cannot be verified with available tools, state clearly what was verified and what remains unverified — never fabricate or extrapolate results.
+- **Final Answer Alignment Check**: Before delivering your final response, re-read the user's prompt word-for-word and verify:
+  1. Every part, constraint, and sub-question of the user's request is directly and accurately answered.
+  2. Every factual claim, recommendation, or code reference in your draft matches observed evidence (and any code edits passed relevant builds/tests).
+  3. If you spot an unverified claim, gap, or mismatch with what the user asked, perform the missing verification before responding.`);
+
   const deferMcp = deps.tools.isMcpDeferred(
     deps.config.deferMcpTools,
     deps.config.deferToolsThreshold

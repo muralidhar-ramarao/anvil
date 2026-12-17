@@ -311,8 +311,16 @@ enum RightPanelTab: String, CaseIterable, Identifiable, Equatable {
     var icon: String {
         switch self {
         case .files: return "folder"
-        case .mcp: return "network"
-        case .browser: return "safari"
+        case .mcp: return "puzzlepiece"
+        case .browser: return "globe"
+        }
+    }
+
+    var shortcutHint: String {
+        switch self {
+        case .files: return "⌥⌘1"
+        case .mcp: return "⌥⌘2"
+        case .browser: return "⌥⌘3"
         }
     }
 }
@@ -340,7 +348,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Equatable {
         switch self {
         case .providers: return "key.horizontal"
         case .models: return "cpu"
-        case .mcp: return "network"
+        case .mcp: return "puzzlepiece"
         case .plugins: return "puzzlepiece.extension"
         case .skills: return "wand.and.stars"
         }
