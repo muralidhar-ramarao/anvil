@@ -261,4 +261,26 @@ final class AnvilMacTests: XCTestCase {
             .codeBlock(language: "markdown", code: "# Title\n```ts\nconst a = 1\n```")
         )
     }
+
+    func testChatTimestampFormatterFormatsSameDayAndPriorDay() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let locale = Locale(identifier: "en_US_POSIX")
+
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 15, minute: 30, second: 0))!
+        let earlierToday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 15, minute: 10, second: 8))!
+        let yesterday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 9, minute: 45, second: 0))!
+
+        let sameDayText = ChatTimestampFormatter.compact(earlierToday, now: now, calendar: calendar, locale: locale)
+        XCTAssertFalse(sameDayText.contains("Dec"))
+        XCTAssertTrue(sameDayText.contains("3:10") || sameDayText.contains("15:10"))
+
+        let priorDayText = ChatTimestampFormatter.compact(yesterday, now: now, calendar: calendar, locale: locale)
+        XCTAssertTrue(priorDayText.contains("Dec"))
+        XCTAssertTrue(priorDayText.contains("16"))
+
+        let detailedText = ChatTimestampFormatter.detailed(earlierToday, calendar: calendar, locale: locale)
+        XCTAssertTrue(detailedText.contains("2026"))
+        XCTAssertTrue(detailedText.contains("08"))
+    }
 }

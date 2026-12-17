@@ -402,6 +402,54 @@ private struct MarkdownContentView: View {
 
 // MARK: - Conversation Entries
 
+enum ChatTimestampFormatter {
+    static func compact(
+        _ date: Date,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> String {
+        if calendar.isDate(date, inSameDayAs: now) {
+            return date.formatted(
+                Date.FormatStyle(
+                    date: .omitted,
+                    time: .shortened,
+                    locale: locale,
+                    calendar: calendar,
+                    timeZone: calendar.timeZone
+                )
+            )
+        }
+        return date.formatted(
+            Date.FormatStyle(
+                locale: locale,
+                calendar: calendar,
+                timeZone: calendar.timeZone
+            )
+            .month(.abbreviated)
+            .day()
+            .hour()
+            .minute()
+        )
+    }
+
+    static func detailed(
+        _ date: Date,
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> String {
+        date.formatted(
+            Date.FormatStyle(
+                date: .abbreviated,
+                time: .standard,
+                locale: locale,
+                calendar: calendar,
+                timeZone: calendar.timeZone
+            )
+        )
+    }
+}
+
 struct EntryRowView: View {
     let entry: ChatEntry
     let showThinking: Bool
@@ -411,47 +459,62 @@ struct EntryRowView: View {
     @State private var isHovered: Bool = false
 
     @ViewBuilder
-    private func messageActionBar(isUser: Bool) -> some View {
-        HStack(spacing: 4) {
-            if !entry.text.isEmpty {
-                CopyIconButton(
-                    textToCopy: entry.text,
-                    tooltip: isUser ? "Copy message" : "Copy full Markdown response"
-                )
-            }
+    private var hoverTimestampLabel: some View {
+        Text(ChatTimestampFormatter.compact(entry.timestamp))
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(Color.secondary)
+            .opacity(isHovered ? 1.0 : 0.0)
+            .animation(.easeInOut(duration: 0.14), value: isHovered)
+            .help(ChatTimestampFormatter.detailed(entry.timestamp))
+    }
 
-            if let onRewind {
-                Menu {
-                    Button {
-                        onRewind(!isUser, false)
-                    } label: {
-                        Label(
-                            isUser ? "Rewind to this prompt (edit & resend)" : "Rewind conversation to here",
-                            systemImage: "arrow.uturn.backward"
-                        )
-                    }
-                    Button {
-                        onRewind(!isUser, true)
-                    } label: {
-                        Label("Rewind conversation & restore edited files", systemImage: "clock.arrow.circlepath")
-                    }
-                } label: {
-                    Image(systemName: "arrow.uturn.backward")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(canRewind ? Color.secondary : Color.secondary.opacity(0.35))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 3)
-                        .background(Color.primary.opacity(0.04))
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
+    @ViewBuilder
+    private func messageActionBar(isUser: Bool) -> some View {
+        HStack(spacing: 6) {
+            hoverTimestampLabel
+
+            HStack(spacing: 4) {
+                if !entry.text.isEmpty {
+                    CopyIconButton(
+                        textToCopy: entry.text,
+                        tooltip: isUser ? "Copy message" : "Copy full Markdown response"
+                    )
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .disabled(!canRewind)
-                .help(isUser ? "Rewind to this prompt" : "Rewind conversation to this response")
+
+                if let onRewind {
+                    Menu {
+                        Button {
+                            onRewind(!isUser, false)
+                        } label: {
+                            Label(
+                                isUser ? "Rewind to this prompt (edit & resend)" : "Rewind conversation to here",
+                                systemImage: "arrow.uturn.backward"
+                            )
+                        }
+                        Button {
+                            onRewind(!isUser, true)
+                        } label: {
+                            Label("Rewind conversation & restore edited files", systemImage: "clock.arrow.circlepath")
+                        }
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(canRewind ? Color.secondary : Color.secondary.opacity(0.35))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 3)
+                            .background(Color.primary.opacity(0.04))
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .disabled(!canRewind)
+                    .help(isUser ? "Rewind to this prompt" : "Rewind conversation to this response")
+                }
             }
+            .opacity(isHovered ? 1.0 : 0.45)
+            .animation(.easeInOut(duration: 0.14), value: isHovered)
         }
-        .opacity(isHovered ? 1.0 : 0.45)
     }
 
     var body: some View {
@@ -540,11 +603,24 @@ struct EntryRowView: View {
                     .font(.caption.monospaced())
                     .textSelection(.enabled)
                     .foregroundStyle(level == "error" ? Color.red : Color.primary)
+                Spacer(minLength: 6)
+                HStack(spacing: 6) {
+                    hoverTimestampLabel
+                    if !entry.text.isEmpty {
+                        CopyIconButton(
+                            textToCopy: entry.text,
+                            tooltip: "Copy notice"
+                        )
+                        .opacity(isHovered ? 1.0 : 0.45)
+                        .animation(.easeInOut(duration: 0.14), value: isHovered)
+                    }
+                }
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.secondary.opacity(0.08))
             .clipShape(RoundedRectangle(cornerRadius: 6))
+            .onHover { hovering in isHovered = hovering }
         }
     }
 }
