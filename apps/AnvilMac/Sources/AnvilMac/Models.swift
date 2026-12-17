@@ -457,17 +457,23 @@ struct DiscoveredModel: Identifiable, Equatable {
     }
 
     var tierBadgeText: String? {
+        if tierLocked { return nil }
         switch pricingTier {
         case "free": return "Free"
         case "local": return "Local"
+        case "paid": return "Paid"
         default: return nil
         }
+    }
+
+    var isPaidBadge: Bool {
+        pricingTier == "paid" && !tierLocked
     }
 
     func menuRowTitle(useFullId: Bool = false) -> String {
         let base = useFullId ? id : name
         if tierLocked {
-            return "\(base) — Paid"
+            return "\(base) — Paid (Locked)"
         }
         if let badge = tierBadgeText {
             return "\(base) — \(badge)"

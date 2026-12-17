@@ -257,19 +257,32 @@ final class AnvilMacTests: XCTestCase {
                 "name": "qwen3-coder:latest",
                 "pricingTier": "local",
             ],
+            [
+                "provider": "anthropic",
+                "id": "claude-sonnet-4-5",
+                "name": "Claude Sonnet 4.5",
+                "pricingTier": "paid",
+                "upgradeUrl": "https://console.anthropic.com/settings/keys",
+            ],
         ]
 
         let decoded = WireDecoder.decode([DiscoveredModelDTO].self, from: raw)!.map { $0.toDomain() }
-        XCTAssertEqual(decoded.count, 3)
+        XCTAssertEqual(decoded.count, 4)
         XCTAssertEqual(decoded[0].tierBadgeText, "Free")
         XCTAssertFalse(decoded[0].tierLocked)
         XCTAssertEqual(decoded[0].menuRowTitle(), "Llama 3 Free — Free")
 
         XCTAssertTrue(decoded[1].tierLocked)
+        XCTAssertNil(decoded[1].tierBadgeText)
         XCTAssertEqual(decoded[1].upgradeUrl, "https://aistudio.google.com/apikey")
-        XCTAssertEqual(decoded[1].menuRowTitle(), "Gemini 4 Neon — Paid")
+        XCTAssertEqual(decoded[1].menuRowTitle(), "Gemini 4 Neon — Paid (Locked)")
 
         XCTAssertEqual(decoded[2].tierBadgeText, "Local")
         XCTAssertEqual(decoded[2].menuRowTitle(), "qwen3-coder:latest — Local")
+
+        XCTAssertFalse(decoded[3].tierLocked)
+        XCTAssertTrue(decoded[3].isPaidBadge)
+        XCTAssertEqual(decoded[3].tierBadgeText, "Paid")
+        XCTAssertEqual(decoded[3].menuRowTitle(), "Claude Sonnet 4.5 — Paid")
     }
 }

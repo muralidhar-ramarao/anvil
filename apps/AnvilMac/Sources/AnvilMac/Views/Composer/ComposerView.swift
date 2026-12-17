@@ -442,12 +442,13 @@ struct ComposerView: View {
                                 .truncationMode(.tail)
                                 .frame(maxWidth: 165, alignment: .leading)
                             if let badge = activeDiscoveredModel?.tierBadgeText {
+                                let isPaid = activeDiscoveredModel?.isPaidBadge == true
                                 Text(badge)
                                     .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(Color.green)
+                                    .foregroundStyle(isPaid ? Color.orange : Color.green)
                                     .padding(.horizontal, 4)
                                     .padding(.vertical, 1)
-                                    .background(Color.green.opacity(0.14))
+                                    .background(isPaid ? Color.orange.opacity(0.14) : Color.green.opacity(0.14))
                                     .clipShape(Capsule())
                             }
                         }
@@ -461,7 +462,9 @@ struct ComposerView: View {
                     .disabled(!client.isConnected || client.isBusy)
                     .help(
                         activeDiscoveredModel?.tierLockReason
-                            ?? (client.modelHealthMessage.isEmpty ? "Model: \(client.activeModel)" : "\(client.activeModel) — \(client.modelHealthMessage)")
+                            ?? (activeDiscoveredModel?.isPaidBadge == true
+                                ? "Using paid model \(client.activeModel) — billed to your \(activeModelProviderId.capitalized) API key"
+                                : (client.modelHealthMessage.isEmpty ? "Model: \(client.activeModel)" : "\(client.activeModel) — \(client.modelHealthMessage)"))
                     )
 
                     if let upgradeUrl = activeModelUpgradeUrl {

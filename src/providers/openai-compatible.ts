@@ -421,7 +421,8 @@ export class OpenAICompatibleProvider implements ModelProvider {
             m.id.toLowerCase().endsWith(":free") ||
             (hasNumericPricing && promptPrice === 0 && compPrice === 0);
           const isExplicitPaid =
-            hasNumericPricing && (promptPrice > 0 || compPrice > 0);
+            (hasNumericPricing && (promptPrice > 0 || compPrice > 0)) ||
+            (!local && !isExplicitFree && config.id !== "openrouter");
           return {
             id: m.id,
             provider: config.id,
@@ -437,8 +438,12 @@ export class OpenAICompatibleProvider implements ModelProvider {
                 : isExplicitPaid
                   ? {
                       pricingTier: "paid" as const,
-                      inputCostPerMillion: Number((promptPrice * 1_000_000).toFixed(4)),
-                      outputCostPerMillion: Number((compPrice * 1_000_000).toFixed(4)),
+                      ...(hasNumericPricing
+                        ? {
+                            inputCostPerMillion: Number((promptPrice * 1_000_000).toFixed(4)),
+                            outputCostPerMillion: Number((compPrice * 1_000_000).toFixed(4)),
+                          }
+                        : {}),
                     }
                   : {}),
           };
