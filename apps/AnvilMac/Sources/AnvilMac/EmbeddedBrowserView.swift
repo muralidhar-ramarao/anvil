@@ -212,13 +212,20 @@ final class BrowserController: NSObject, ObservableObject, WKNavigationDelegate,
         return true
     }
 
+    private func disposeTab(_ tab: BrowserTabState) {
+        tab.observations.removeAll()
+        tab.webView.stopLoading()
+        tab.webView.loadHTMLString("", baseURL: nil)
+        tab.webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.consoleHandlerName)
+        tab.webView.removeFromSuperview()
+    }
+
     @discardableResult
     func closeTab(id: String) -> Bool {
         guard let idx = tabStates.firstIndex(where: { $0.id == id }) else { return false }
         let removed = tabStates.remove(at: idx)
-        removed.observations.removeAll()
-        removed.webView.stopLoading()
-        removed.webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.consoleHandlerName)
+        disposeTab(removed)
+        lastError = nil
 
         if tabStates.isEmpty {
             _ = createTab(initialUrl: nil, select: true)
@@ -228,6 +235,28 @@ final class BrowserController: NSObject, ObservableObject, WKNavigationDelegate,
         }
         syncPublishedState()
         return true
+    }
+
+    func closeOtherTabs(keeping id: String) {
+        guard tabStates.contains(where: { $0.id == id }) else { return }
+        let toClose = tabStates.filter { $0.id != id }
+        for tab in toClose {
+            disposeTab(tab)
+        }
+        tabStates.removeAll { $0.id != id }
+        activeTabId = id
+        lastError = nil
+        syncPublishedState()
+    }
+
+    func closeAllTabs() {
+        for tab in tabStates {
+            disposeTab(tab)
+        }
+        tabStates.removeAll()
+        lastError = nil
+        _ = createTab(initialUrl: nil, select: true)
+        syncPublishedState()
     }
 
     func clearActiveConsole() {
@@ -1081,6 +1110,7 @@ struct EmbeddedBrowserView: View {
     @State private var statusBanner: String? = nil
     @State private var showConsoleDrawer: Bool = false
     @State private var consoleFilter: String = "all" // "all" | "error" | "warn"
+    @State private var hoveredCloseTabId: String? = nil
 
     private var filteredConsoleLogs: [BrowserConsoleEntryItem] {
         switch consoleFilter {
@@ -1101,44 +1131,83 @@ struct EmbeddedBrowserView: View {
                     HStack(spacing: 4) {
                         ForEach(browser.tabs) { tab in
                             let isActive = tab.id == browser.activeTabId
-                            HStack(spacing: 5) {
-                                if tab.isLoading {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                        .scaleEffect(0.65)
-                                        .frame(width: 10, height: 10)
-                                } else {
-                                    Circle()
-                                        .fill(tab.errorCount > 0 ? Color.red : (isActive ? Color.accentColor : Color.secondary.opacity(0.45)))
-                                        .frame(width: 6, height: 6)
+                            let canClose = browser.tabs.count > 1 || !tab.url.isEmpty || tab.isLoading
+                            let isCloseHovered = hoveredCloseTabId == tab.id
+
+                            HStack(spacing: 4) {
+                                Button {
+                                    browser.switchTab(id: tab.id)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        if tab.isLoading {
+                                            ProgressView()
+                                                .controlSize(.mini)
+                                                .scaleEffect(0.65)
+                                                .frame(width: 10, height: 10)
+                                        } else {
+                                            Circle()
+                                                .fill(tab.errorCount > 0 ? Color.red : (isActive ? Color.accentColor : Color.secondary.opacity(0.45)))
+                                                .frame(width: 6, height: 6)
+                                        }
+                                        Text(tab.displayTitle)
+                                            .font(.caption2)
+                                            .fontWeight(isActive ? .semibold : .regular)
+                                            .foregroundStyle(isActive ? Color(nsColor: .labelColor) : Color.secondary)
+                                            .lineLimit(1)
+                                            .frame(maxWidth: 110, alignment: .leading)
+                                    }
+                                    .contentShape(Rectangle())
                                 }
-                                Text(tab.displayTitle)
-                                    .font(.caption2)
-                                    .fontWeight(isActive ? .semibold : .regular)
-                                    .lineLimit(1)
-                                    .frame(maxWidth: 110, alignment: .leading)
-                                if browser.tabs.count > 1 {
+                                .buttonStyle(.plain)
+
+                                if canClose {
                                     Button {
                                         browser.closeTab(id: tab.id)
                                     } label: {
                                         Image(systemName: "xmark")
                                             .font(.system(size: 8, weight: .semibold))
-                                            .foregroundStyle(Color.secondary)
+                                            .foregroundStyle(isCloseHovered ? Color(nsColor: .labelColor) : Color.secondary)
+                                            .frame(width: 16, height: 16)
+                                            .background(
+                                                Circle()
+                                                    .fill(isCloseHovered ? Color.primary.opacity(0.12) : Color.clear)
+                                            )
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityLabel("Close \(tab.displayTitle)")
+                                    .help("Close tab")
+                                    .onHover { hovering in
+                                        hoveredCloseTabId = hovering ? tab.id : (hoveredCloseTabId == tab.id ? nil : hoveredCloseTabId)
+                                    }
                                 }
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
+                            .padding(.leading, 8)
+                            .padding(.trailing, canClose ? 4 : 8)
+                            .padding(.vertical, 3)
                             .background(isActive ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.08))
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 6)
                                     .stroke(isActive ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1)
                             )
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                browser.switchTab(id: tab.id)
+                            .contextMenu {
+                                if canClose {
+                                    Button("Close Tab") {
+                                        browser.closeTab(id: tab.id)
+                                    }
+                                }
+                                if browser.tabs.count > 1 {
+                                    Button("Close Other Tabs") {
+                                        browser.closeOtherTabs(keeping: tab.id)
+                                    }
+                                }
+                                if browser.tabs.count > 1 || !browser.currentUrl.isEmpty {
+                                    Divider()
+                                    Button("Close All Tabs", role: .destructive) {
+                                        browser.closeAllTabs()
+                                    }
+                                }
                             }
                         }
                     }
@@ -1153,6 +1222,19 @@ struct EmbeddedBrowserView: View {
                 }
                 .buttonStyle(.borderless)
                 .help("Open new browser tab")
+
+                if browser.tabs.count > 1 {
+                    Button {
+                        browser.closeAllTabs()
+                    } label: {
+                        Image(systemName: "xmark.circle")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary)
+                            .padding(4)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Close all browser tabs")
+                }
             }
             .padding(.horizontal, 8)
             .padding(.top, 6)

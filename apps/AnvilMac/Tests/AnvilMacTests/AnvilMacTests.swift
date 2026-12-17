@@ -205,6 +205,30 @@ final class AnvilMacTests: XCTestCase {
         XCTAssertEqual(controller.tabs.count, 1)
         XCTAssertEqual(controller.activeTabId, firstId)
 
+        // Closing the last remaining tab replaces it with a fresh blank tab
+        XCTAssertTrue(controller.closeTab(id: firstId))
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertNotEqual(controller.activeTabId, firstId)
+        XCTAssertTrue(controller.currentUrl.isEmpty)
+
+        // closeOtherTabs & closeAllTabs
+        let keptId = controller.activeTabId
+        let extra1 = controller.createTab(initialUrl: nil, select: false)
+        let extra2 = controller.createTab(initialUrl: nil, select: true)
+        XCTAssertEqual(controller.tabs.count, 3)
+        XCTAssertNotEqual(extra1, extra2)
+
+        controller.closeOtherTabs(keeping: keptId)
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertEqual(controller.activeTabId, keptId)
+
+        _ = controller.createTab(initialUrl: nil, select: true)
+        XCTAssertEqual(controller.tabs.count, 2)
+        controller.closeAllTabs()
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertNotEqual(controller.activeTabId, keptId)
+        XCTAssertTrue(controller.currentUrl.isEmpty)
+
         let tabDisplay = BrowserTabSummaryItem(id: "tab-9", title: "", url: "http://localhost:3000/app", isLoading: false, errorCount: 0)
         XCTAssertEqual(tabDisplay.displayTitle, "localhost")
     }
