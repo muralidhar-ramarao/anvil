@@ -85,7 +85,12 @@ function toGeminiContents(messages: Message[]): Array<Record<string, unknown>> {
     }
 
     if (parts.length > 0) {
-      out.push({ role, parts });
+      const prev = out[out.length - 1];
+      if (prev && prev.role === role && Array.isArray(prev.parts)) {
+        (prev.parts as Array<Record<string, unknown>>).push(...parts);
+      } else {
+        out.push({ role, parts });
+      }
     }
   }
 

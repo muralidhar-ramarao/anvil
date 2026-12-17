@@ -210,6 +210,20 @@ export interface TodoItem {
   priority?: "low" | "medium" | "high";
 }
 
+export interface BrowserConsoleEntry {
+  level: "log" | "warn" | "error" | "network";
+  message: string;
+  source?: string;
+  timestamp?: number;
+}
+
+export interface BrowserTabSummary {
+  id: string;
+  title: string;
+  url: string;
+  active: boolean;
+}
+
 export interface BrowserCommandPayload {
   action:
     | "open"
@@ -222,7 +236,12 @@ export interface BrowserCommandPayload {
     | "back"
     | "forward"
     | "reload"
-    | "get_url";
+    | "get_url"
+    | "console_logs"
+    | "new_tab"
+    | "switch_tab"
+    | "close_tab"
+    | "list_tabs";
   url?: string;
   ref?: string;
   selector?: string;
@@ -231,6 +250,9 @@ export interface BrowserCommandPayload {
   direction?: "up" | "down" | "top" | "bottom";
   amount?: number;
   ms?: number;
+  tabId?: string;
+  level?: "all" | "error" | "warn" | "log";
+  clear?: boolean;
 }
 
 export interface BrowserCommandResult {
@@ -249,6 +271,11 @@ export interface BrowserCommandResult {
     value?: string;
   }>;
   screenshotPath?: string;
+  screenshotBase64?: string;
+  screenshotMediaType?: string;
+  consoleLogs?: BrowserConsoleEntry[];
+  tabs?: BrowserTabSummary[];
+  activeTabId?: string;
   note?: string;
   error?: string;
 }
@@ -280,6 +307,7 @@ export interface ToolResult {
   isError?: boolean;
   diff?: string;
   metadata?: Record<string, unknown>;
+  images?: ImagePart[];
 }
 
 export interface ToolDefinition {
