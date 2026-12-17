@@ -45,6 +45,7 @@ struct SessionDTO: Decodable {
     let parentSessionId: String?
     let isSubagent: Bool?
     let isRunning: Bool?
+    let needsPermission: Bool?
 
     func toDomain() -> SessionItem {
         SessionItem(
@@ -57,7 +58,8 @@ struct SessionDTO: Decodable {
             agent: agent,
             parentSessionId: parentSessionId,
             isSubagent: isSubagent ?? (parentSessionId != nil),
-            isRunning: isRunning ?? false
+            isRunning: isRunning ?? false,
+            needsPermission: needsPermission ?? false
         )
     }
 }
@@ -348,6 +350,7 @@ enum SessionTreeBuilder {
     static func build(
         sessions: [SessionItem],
         runningIds: Set<String> = [],
+        permissionWaitingIds: Set<String> = [],
         searchQuery: String = ""
     ) -> [SessionTreeNode] {
         let annotated = sessions.map { s in
@@ -361,7 +364,8 @@ enum SessionTreeBuilder {
                 agent: s.agent,
                 parentSessionId: s.parentSessionId,
                 isSubagent: s.isSubagent,
-                isRunning: s.isRunning || runningIds.contains(s.id)
+                isRunning: s.isRunning || runningIds.contains(s.id),
+                needsPermission: s.needsPermission || permissionWaitingIds.contains(s.id)
             )
         }
 

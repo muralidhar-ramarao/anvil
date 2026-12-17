@@ -118,17 +118,23 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
     send(frame);
   };
 
-  const pendingPerms = new Map<string, (decision: PermissionDecision) => void>();
+  interface PendingPermEntry {
+    sessionId: string;
+    payload: Record<string, unknown>;
+    resolve: (decision: PermissionDecision) => void;
+  }
+  const pendingPerms = new Map<string, PendingPermEntry>();
   let permCounter = 1;
 
   const pendingBrowserCalls = new Map<string, (result: BrowserCommandResult) => void>();
   let browserCounter = 1;
 
-  const resolvePendingPermissions = (feedback: string) => {
-    for (const resolve of pendingPerms.values()) {
-      resolve({ allowed: false, feedback });
+  const resolvePendingPermissions = (feedback: string, targetSessionId?: string) => {
+    for (const [reqId, entry] of Array.from(pendingPerms.entries())) {
+      if (targetSessionId && entry.sessionId !== targetSessionId) continue;
+      pendingPerms.delete(reqId);
+      entry.resolve({ allowed: false, feedback });
     }
-    pendingPerms.clear();
   };
 
   const resolvePendingBrowserCalls = (error: string) => {
@@ -170,14 +176,18 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
     (request: PermissionRequest) =>
       new Promise<PermissionDecision>((resolve) => {
         const requestId = `perm_${permCounter++}_${Date.now()}`;
-        pendingPerms.set(requestId, resolve);
-        emitEvent("permission_request", {
+        const ownerSessionId = request.sessionId || runtime.session.id;
+        const payload: Record<string, unknown> = {
           requestId,
+          sessionId: ownerSessionId,
+          agentName: request.agentName,
           tool: request.tool,
           target: request.target,
           description: request.description,
           input: request.input,
-        });
+        };
+        pendingPerms.set(requestId, { sessionId: ownerSessionId, payload, resolve });
+        emitEvent("permission_request", payload);
       })
   );
 
@@ -206,20 +216,27 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
 
   const listAnnotatedSessions = (limit = 100) => {
     const runningSet = new Set(runtime.getRunningSessionIds());
+    const permWaitingSet = new Set(runtime.getPermissionWaitingSessionIds());
     return SessionStore.listSessions(runtime.cwd)
       .slice(0, limit)
       .map((s) => ({
         ...s,
         isRunning: runningSet.has(s.id),
+        needsPermission: permWaitingSet.has(s.id),
       }));
   };
 
-  runtime.on("sessions_updated", (data: { runningSessionIds: string[] }) => {
-    emitEvent("sessions_updated", {
-      runningSessionIds: data.runningSessionIds ?? runtime.getRunningSessionIds(),
-      sessions: listAnnotatedSessions(100),
-    });
-  });
+  runtime.on(
+    "sessions_updated",
+    (data: { runningSessionIds?: string[]; permissionWaitingSessionIds?: string[] }) => {
+      emitEvent("sessions_updated", {
+        runningSessionIds: data.runningSessionIds ?? runtime.getRunningSessionIds(),
+        permissionWaitingSessionIds:
+          data.permissionWaitingSessionIds ?? runtime.getPermissionWaitingSessionIds(),
+        sessions: listAnnotatedSessions(100),
+      });
+    }
+  );
 
   const buildSnapshot = (options?: SnapshotOptions) => {
     const includeMessages = options?.includeMessages ?? false;
@@ -282,6 +299,8 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       context: runtime.getContextBreakdown(),
       latency: runtime.getLatencySummary(),
       runningSessionIds: runtime.getRunningSessionIds(),
+      permissionWaitingSessionIds: runtime.getPermissionWaitingSessionIds(),
+      pendingPermissions: Array.from(pendingPerms.values()).map((e) => e.payload),
     };
     if (includeSessions) {
       snap.sessions = listAnnotatedSessions(options?.sessionLimit ?? 100);
@@ -493,14 +512,14 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
 
       case "permission_response": {
         const p = validateRpcParams("permission_response", rawParams);
-        const resolver = pendingPerms.get(p.requestId);
-        if (!resolver) {
+        const entry = pendingPerms.get(p.requestId);
+        if (!entry) {
           throw new RpcError("NOT_FOUND", `Unknown permission requestId: ${p.requestId}`);
         }
         pendingPerms.delete(p.requestId);
         const decision: PermissionDecision = p.decision ?? { allowed: false };
-        resolver(decision);
-        sendOk(id, { resolved: p.requestId });
+        entry.resolve(decision);
+        sendOk(id, { resolved: p.requestId, sessionId: entry.sessionId });
         return;
       }
 
@@ -564,11 +583,14 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       }
 
       case "abort": {
-        validateRpcParams("abort", rawParams);
-        resolvePendingPermissions("Turn aborted by user");
-        resolvePendingBrowserCalls("Turn aborted by user");
-        runtime.abort();
-        sendOk(id, { aborted: true });
+        const p = validateRpcParams("abort", rawParams);
+        const targetSid = p.sessionId || runtime.session.id;
+        resolvePendingPermissions("Turn aborted by user", targetSid);
+        if (!p.sessionId || targetSid === runtime.session.id) {
+          resolvePendingBrowserCalls("Turn aborted by user");
+        }
+        runtime.abort(targetSid);
+        sendOk(id, { aborted: true, sessionId: targetSid });
         return;
       }
 

@@ -202,14 +202,21 @@ final class AnvilMacTests: XCTestCase {
         ]
 
         let sessions = WireDecoder.decode([SessionDTO].self, from: raw)!.map { $0.toDomain() }
-        let tree = SessionTreeBuilder.build(sessions: sessions, runningIds: ["sub-2"])
+        let tree = SessionTreeBuilder.build(
+            sessions: sessions,
+            runningIds: ["sub-2"],
+            permissionWaitingIds: ["sub-1"]
+        )
 
         XCTAssertEqual(tree.count, 1)
         XCTAssertEqual(tree[0].parent.id, "parent-1")
         XCTAssertEqual(tree[0].children.map(\.id), ["sub-1", "sub-2"])
         XCTAssertTrue(tree[0].hasRunningChild)
+        XCTAssertTrue(tree[0].hasChildNeedingPermission)
         XCTAssertEqual(tree[0].children[0].isRunning, false)
+        XCTAssertEqual(tree[0].children[0].needsPermission, true)
         XCTAssertEqual(tree[0].children[1].isRunning, true)
+        XCTAssertEqual(tree[0].children[1].needsPermission, false)
 
         // Searching by child title surfaces parent + matching child
         let filtered = SessionTreeBuilder.build(sessions: sessions, searchQuery: "Audit RPC")

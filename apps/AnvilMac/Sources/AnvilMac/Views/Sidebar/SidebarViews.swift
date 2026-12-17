@@ -140,6 +140,7 @@ struct SessionsColumnView: View {
         SessionTreeBuilder.build(
             sessions: client.sessions,
             runningIds: effectiveRunningIds,
+            permissionWaitingIds: client.permissionWaitingSessionIds,
             searchQuery: searchQuery
         )
     }
@@ -281,6 +282,14 @@ struct SessionsColumnView: View {
                 }
             }
         }
+        .onChange(of: client.permissionWaitingSessionIds) { _, waiting in
+            // Auto-expand parent when a child sub-session needs permission approval
+            for sub in client.sessions where waiting.contains(sub.id) {
+                if let pid = sub.parentSessionId {
+                    expandedSessionIds.insert(pid)
+                }
+            }
+        }
         .onChange(of: client.sessions) { _, updated in
             // Auto-expand parent when a newly spawned child sub-session appears under the active session
             for sub in updated {
@@ -339,10 +348,10 @@ private struct SessionTreeRowView: View {
 
     var body: some View {
         let session = node.parent
-        let viewedId = client.inspectingSessionId ?? client.sessionId
-        let isActive = session.id == viewedId
+        let isActive = session.id == client.sessionId
         let hasChildren = !node.children.isEmpty
         let isWorking = session.isRunning || node.hasRunningChild
+        let needsAttention = session.needsPermission || (!isExpanded && node.hasChildNeedingPermission)
         let isHovered = hoveredRowId == session.id
 
         VStack(alignment: .leading, spacing: 2) {
@@ -363,7 +372,13 @@ private struct SessionTreeRowView: View {
                         .frame(width: 14)
                 }
 
-                if isWorking {
+                if needsAttention {
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.orange)
+                        .frame(width: 13, height: 13)
+                        .help("Waiting for permission approval")
+                } else if isWorking {
                     ProgressView()
                         .controlSize(.mini)
                         .scaleEffect(0.72)
@@ -372,14 +387,14 @@ private struct SessionTreeRowView: View {
                 }
 
                 Button {
-                    if client.isConnected {
-                        client.openOrInspectSession(session.id)
+                    if client.isConnected && !isActive {
+                        client.switchSession(session.id)
                     }
                 } label: {
                     Text(session.title)
                         .font(.callout)
-                        .fontWeight((isActive || isWorking) ? .medium : .regular)
-                        .foregroundStyle((isActive || isWorking) ? Color(nsColor: .labelColor) : Color.secondary)
+                        .fontWeight((isActive || isWorking || needsAttention) ? .medium : .regular)
+                        .foregroundStyle((isActive || isWorking || needsAttention) ? Color(nsColor: .labelColor) : Color.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -430,12 +445,18 @@ private struct SessionTreeRowView: View {
             if hasChildren && isExpanded {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(node.children) { sub in
-                        let subActive = sub.id == viewedId
+                        let subActive = sub.id == client.sessionId
                         let subHovered = hoveredRowId == sub.id
                         let subTitle = formattedSubTitle(sub)
 
                         HStack(spacing: 6) {
-                            if sub.isRunning {
+                            if sub.needsPermission {
+                                Image(systemName: "exclamationmark.shield.fill")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(Color.orange)
+                                    .frame(width: 12, height: 12)
+                                    .help("Subagent is waiting for your permission approval — click to open")
+                            } else if sub.isRunning {
                                 ProgressView()
                                     .controlSize(.mini)
                                     .scaleEffect(0.68)
@@ -444,14 +465,14 @@ private struct SessionTreeRowView: View {
                             }
 
                             Button {
-                                if client.isConnected {
-                                    client.openOrInspectSession(sub.id)
+                                if client.isConnected && !subActive {
+                                    client.switchSession(sub.id)
                                 }
                             } label: {
                                 Text(subTitle)
                                     .font(.callout)
-                                    .fontWeight((subActive || sub.isRunning) ? .medium : .regular)
-                                    .foregroundStyle((subActive || sub.isRunning) ? Color(nsColor: .labelColor) : Color.secondary)
+                                    .fontWeight((subActive || sub.isRunning || sub.needsPermission) ? .medium : .regular)
+                                    .foregroundStyle((subActive || sub.isRunning || sub.needsPermission) ? Color(nsColor: .labelColor) : Color.secondary)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                                     .frame(maxWidth: .infinity, alignment: .leading)

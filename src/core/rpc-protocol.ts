@@ -278,7 +278,11 @@ export const RPC_PARAM_SCHEMAS = {
   set_yolo: z.object({
     enabled: z.boolean(),
   }),
-  abort: z.object({}).passthrough(),
+  abort: z
+    .object({
+      sessionId: z.string().min(1).optional(),
+    })
+    .passthrough(),
   switch_session: z.object({
     sessionId: z.string().min(1).optional(),
     overrideModel: z.string().trim().min(1).optional(),
