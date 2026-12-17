@@ -170,4 +170,66 @@ final class AnvilMacTests: XCTestCase {
             XCTFail("Expected single tool group fourth")
         }
     }
+
+    @MainActor
+    func testBrowserControllerMultiTabAndConsoleCapture() {
+        let controller = BrowserController(ephemeral: true)
+        XCTAssertEqual(controller.tabs.count, 1)
+        let firstId = controller.activeTabId
+        XCTAssertFalse(firstId.isEmpty)
+
+        let secondId = controller.createTab(initialUrl: nil, select: true)
+        XCTAssertEqual(controller.tabs.count, 2)
+        XCTAssertEqual(controller.activeTabId, secondId)
+
+        controller.handleConsoleMessage(tabId: secondId, body: [
+            "level": "error",
+            "message": "ReferenceError: foo is not defined",
+            "source": "main.js:10",
+            "timestamp": 1_700_000_000_000,
+        ])
+        controller.handleConsoleMessage(tabId: secondId, body: [
+            "level": "network",
+            "message": "GET /api/items -> HTTP 500",
+            "source": "fetch",
+        ])
+        XCTAssertEqual(controller.activeConsoleLogs.count, 2)
+        XCTAssertEqual(controller.activeErrorCount, 2)
+
+        // Switching back to first tab isolates per-tab console logs
+        XCTAssertTrue(controller.switchTab(id: firstId))
+        XCTAssertEqual(controller.activeConsoleLogs.count, 0)
+
+        // Closing second tab leaves first tab active
+        XCTAssertTrue(controller.closeTab(id: secondId))
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertEqual(controller.activeTabId, firstId)
+
+        // Closing the last remaining tab replaces it with a fresh blank tab
+        XCTAssertTrue(controller.closeTab(id: firstId))
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertNotEqual(controller.activeTabId, firstId)
+        XCTAssertTrue(controller.currentUrl.isEmpty)
+
+        // closeOtherTabs & closeAllTabs
+        let keptId = controller.activeTabId
+        let extra1 = controller.createTab(initialUrl: nil, select: false)
+        let extra2 = controller.createTab(initialUrl: nil, select: true)
+        XCTAssertEqual(controller.tabs.count, 3)
+        XCTAssertNotEqual(extra1, extra2)
+
+        controller.closeOtherTabs(keeping: keptId)
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertEqual(controller.activeTabId, keptId)
+
+        _ = controller.createTab(initialUrl: nil, select: true)
+        XCTAssertEqual(controller.tabs.count, 2)
+        controller.closeAllTabs()
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertNotEqual(controller.activeTabId, keptId)
+        XCTAssertTrue(controller.currentUrl.isEmpty)
+
+        let tabDisplay = BrowserTabSummaryItem(id: "tab-9", title: "", url: "http://localhost:3000/app", isLoading: false, errorCount: 0)
+        XCTAssertEqual(tabDisplay.displayTitle, "localhost")
+    }
 }

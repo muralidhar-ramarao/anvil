@@ -135,6 +135,60 @@ describe("Web Search, Readable Markdown Extraction & Embedded Browser Tool", () 
     expect(snapRes.output).toContain('[e1] email: placeholder="Email"');
     expect(snapRes.output).toContain("[e2] button: Sign In");
     expect(snapRes.output).toContain("Welcome back! Please sign in.");
+
+    // Vision screenshots attach ImagePart for multimodal LLM inspection
+    const shotRes = await browserTool.execute(
+      { action: "screenshot" },
+      {
+        ...baseCtx,
+        runBrowserAction: async () => ({
+          ok: true,
+          url: "http://localhost:3000/dashboard",
+          title: "Dashboard",
+          activeTabId: "tab-1",
+          screenshotPath: "/tmp/anvil-shot.png",
+          screenshotBase64: "iVBORw0KGgo=",
+          screenshotMediaType: "image/jpeg",
+        }),
+      }
+    );
+    expect(shotRes.isError).toBeUndefined();
+    expect(shotRes.images).toEqual([
+      { type: "image", mediaType: "image/jpeg", data: "iVBORw0KGgo=" },
+    ]);
+    expect(shotRes.output).toContain("Visual screenshot attached");
+
+    // Console & network logs + multi-tab listing format cleanly
+    const consoleRes = await browserTool.execute(
+      { action: "console_logs", level: "error" },
+      {
+        ...baseCtx,
+        runBrowserAction: async () => ({
+          ok: true,
+          url: "http://localhost:3000/dashboard",
+          activeTabId: "tab-2",
+          consoleLogs: [
+            { level: "error", message: "TypeError: Cannot read properties of null", source: "app.js:42" },
+            { level: "network", message: "GET /api/stats -> HTTP 500", source: "fetch" },
+          ],
+          tabs: [
+            { id: "tab-1", title: "Docs", url: "https://example.com", active: false },
+            { id: "tab-2", title: "Dashboard", url: "http://localhost:3000/dashboard", active: true },
+          ],
+        }),
+      }
+    );
+    expect(consoleRes.output).toContain("[ERROR] (app.js:42) TypeError: Cannot read properties of null");
+    expect(consoleRes.output).toContain("[NETWORK] (fetch) GET /api/stats -> HTTP 500");
+    expect(consoleRes.output).toContain("* [tab-2] Dashboard");
+
+    // Blocks unsafe protocols on new_tab too
+    const blockedTab = await browserTool.execute(
+      { action: "new_tab", url: "javascript:alert(1)" },
+      { ...baseCtx, runBrowserAction: async () => ({ ok: true }) }
+    );
+    expect(blockedTab.isError).toBe(true);
+    expect(blockedTab.output).toContain("Blocked browser protocol");
   });
 
   it("advertises web_search + browser capabilities and accepts browser_result over RPC v1", async () => {

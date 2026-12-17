@@ -184,6 +184,29 @@ export const RPC_PARAM_SCHEMAS = {
     text: z.string().optional(),
     elements: z.array(z.record(z.string(), z.unknown())).optional(),
     screenshotPath: z.string().optional(),
+    screenshotBase64: z.string().max(14_000_000).optional(),
+    screenshotMediaType: z.string().optional(),
+    consoleLogs: z
+      .array(
+        z.object({
+          level: z.enum(["log", "warn", "error", "network"]),
+          message: z.string(),
+          source: z.string().optional(),
+          timestamp: z.number().optional(),
+        })
+      )
+      .optional(),
+    tabs: z
+      .array(
+        z.object({
+          id: z.string(),
+          title: z.string(),
+          url: z.string(),
+          active: z.boolean(),
+        })
+      )
+      .optional(),
+    activeTabId: z.string().optional(),
     note: z.string().optional(),
     error: z.string().optional(),
   }),
