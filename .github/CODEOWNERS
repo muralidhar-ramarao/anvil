@@ -1,0 +1,3 @@
+# Require repository owner approval for all changes before merging to main.
+# Pair with a GitHub branch ruleset enforcing "Require review from Code Owners".
+* @muralidhar-ramarao

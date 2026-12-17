@@ -936,6 +936,7 @@ export class AnvilRuntime extends EventEmitter {
 
         // Execute tool calls (run multiple subagent calls concurrently so child sub-sessions appear & execute in parallel!)
         const toolResultParts: ContentPart[] = [];
+        const toolVisualParts: ContentPart[] = [];
 
         const runParallelSubagents =
           toolCalls.length > 1 && toolCalls.every((tc) => tc.name === "subagent");
@@ -1342,6 +1343,11 @@ export class AnvilRuntime extends EventEmitter {
             diff: afterTool.result.diff,
             metadata: afterTool.result.metadata,
           });
+          if (afterTool.result.images && afterTool.result.images.length > 0) {
+            for (const img of afterTool.result.images) {
+              toolVisualParts.push(img);
+            }
+          }
         }
 
         if (toolResultParts.length > 0) {
@@ -1353,6 +1359,24 @@ export class AnvilRuntime extends EventEmitter {
           };
           this.session.addMessage(toolMsg);
           this.emit("message_complete", { message: toolMsg });
+        }
+
+        // Attach multimodal screenshots captured by tools (e.g. browser screenshot)
+        // in a companion user turn so Anthropic, Gemini, and OpenAI-compatible vision models all see them.
+        if (toolVisualParts.length > 0) {
+          const visualMsg: Message = {
+            id: generateId("vis"),
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: "Visual screenshot captured by the browser tool above. Inspect it directly.",
+              },
+              ...toolVisualParts,
+            ],
+            timestamp: Date.now(),
+          };
+          this.session.addMessage(visualMsg);
         }
       }
 
