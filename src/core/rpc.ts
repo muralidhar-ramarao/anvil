@@ -388,9 +388,22 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       }
 
       case "get_messages": {
-        validateRpcParams("get_messages", rawParams);
+        const p = validateRpcParams("get_messages", rawParams);
+        if (p.sessionId && p.sessionId !== runtime.session.id) {
+          const loaded = SessionStore.readSessionMessages(runtime.cwd, p.sessionId);
+          if (!loaded) {
+            throw new RpcError("NOT_FOUND", `Session "${p.sessionId}" not found.`);
+          }
+          sendOk(id, {
+            ...loaded,
+            isRunning: runtime.getRunningSessionIds().includes(loaded.sessionId),
+          });
+          return;
+        }
         sendOk(id, {
           sessionId: runtime.session.id,
+          title: runtime.session.getSummary().title,
+          isRunning: runtime.getRunningSessionIds().includes(runtime.session.id),
           messages: runtime.session.getAllActiveMessages(),
         });
         return;

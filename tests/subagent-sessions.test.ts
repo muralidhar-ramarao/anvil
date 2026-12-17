@@ -120,6 +120,14 @@ describe("Subagent Child Sub-Sessions & Running Activity", () => {
       expect(children.map((c) => c.title).join(" | ")).toContain("Inspect auth module");
       expect(children.map((c) => c.title).join(" | ")).toContain("Inspect rpc handlers");
 
+      // Non-mutating readSessionMessages loads a child sub-session's full transcript
+      const inspected = SessionStore.readSessionMessages(cwd, children[0].id);
+      expect(inspected).not.toBeNull();
+      expect(inspected?.isSubagent).toBe(true);
+      expect(inspected?.parentSessionId).toBe(runtime.session.id);
+      expect(inspected?.messages.length).toBeGreaterThanOrEqual(2);
+      expect(SessionStore.readSessionMessages(cwd, "does-not-exist-xyz")).toBeNull();
+
       await runtime.shutdown();
     } finally {
       if (prevData === undefined) delete process.env.ANVIL_DATA_DIR;

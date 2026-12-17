@@ -116,6 +116,7 @@ struct SessionsColumnView: View {
     @ObservedObject var client: AnvilClient
     @State private var searchQuery: String = ""
     @State private var expandedSessionIds: Set<String> = []
+    @State private var seenSubSessionIds: Set<String> = []
 
     private static let relativeDateFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
@@ -280,6 +281,18 @@ struct SessionsColumnView: View {
                 }
             }
         }
+        .onChange(of: client.sessions) { _, updated in
+            // Auto-expand parent when a newly spawned child sub-session appears under the active session
+            for sub in updated {
+                guard let pid = sub.parentSessionId else { continue }
+                if !seenSubSessionIds.contains(sub.id) {
+                    seenSubSessionIds.insert(sub.id)
+                    if pid == client.sessionId || sub.isRunning {
+                        expandedSessionIds.insert(pid)
+                    }
+                }
+            }
+        }
         .onChange(of: client.sessionId) { _, activeId in
             if let current = client.sessions.first(where: { $0.id == activeId }),
                let pid = current.parentSessionId {
@@ -326,7 +339,8 @@ private struct SessionTreeRowView: View {
 
     var body: some View {
         let session = node.parent
-        let isActive = session.id == client.sessionId
+        let viewedId = client.inspectingSessionId ?? client.sessionId
+        let isActive = session.id == viewedId
         let hasChildren = !node.children.isEmpty
         let isWorking = session.isRunning || node.hasRunningChild
         let isHovered = hoveredRowId == session.id
@@ -358,8 +372,8 @@ private struct SessionTreeRowView: View {
                 }
 
                 Button {
-                    if client.isConnected && !client.isBusy && !isActive {
-                        client.switchSession(session.id)
+                    if client.isConnected {
+                        client.openOrInspectSession(session.id)
                     }
                 } label: {
                     Text(session.title)
@@ -416,7 +430,7 @@ private struct SessionTreeRowView: View {
             if hasChildren && isExpanded {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(node.children) { sub in
-                        let subActive = sub.id == client.sessionId
+                        let subActive = sub.id == viewedId
                         let subHovered = hoveredRowId == sub.id
                         let subTitle = formattedSubTitle(sub)
 
@@ -430,8 +444,8 @@ private struct SessionTreeRowView: View {
                             }
 
                             Button {
-                                if client.isConnected && !client.isBusy && !subActive {
-                                    client.switchSession(sub.id)
+                                if client.isConnected {
+                                    client.openOrInspectSession(sub.id)
                                 }
                             } label: {
                                 Text(subTitle)

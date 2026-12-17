@@ -91,6 +91,9 @@ final class AnvilClient: ObservableObject {
     private var pendingImmediateMessage: QueuedMessage? = nil
 
     @Published var entries: [ChatEntry] = []
+    @Published var inspectingSessionId: String? = nil
+    @Published var inspectingSessionTitle: String? = nil
+    @Published var inspectedEntries: [ChatEntry] = []
     @Published var taskSteps: [TaskStepItem] = []
     @Published var pendingAttachments: [ComposerAttachment] = []
     @Published var queuedMessages: [QueuedMessage] = []
@@ -731,6 +734,9 @@ final class AnvilClient: ObservableObject {
 
     func switchSession(_ sessionId: String?, overrideModel: String? = nil) {
         guard isConnected else { return }
+        inspectingSessionId = nil
+        inspectingSessionTitle = nil
+        inspectedEntries.removeAll()
         entries.removeAll()
         pendingAttachments.removeAll()
         queuedMessages.removeAll()
@@ -744,6 +750,51 @@ final class AnvilClient: ObservableObject {
             params["overrideModel"] = overrideModel
         }
         sendRpc(method: "switch_session", params: params)
+    }
+
+    /// Opens a session normally when idle, or peeks its transcript read-only while a turn is actively running
+    /// (allowing live inspection of spawned subagent sub-sessions without disturbing the parent turn).
+    func openOrInspectSession(_ targetId: String) {
+        guard isConnected else { return }
+        if targetId == sessionId {
+            exitSessionInspection()
+            return
+        }
+        if !isBusy {
+            switchSession(targetId)
+            return
+        }
+        inspectSession(targetId)
+    }
+
+    func inspectSession(_ targetId: String) {
+        guard isConnected else { return }
+        inspectingSessionId = targetId
+        if let meta = sessions.first(where: { $0.id == targetId }) {
+            inspectingSessionTitle = meta.title
+        }
+        refreshInspectedSession(targetId)
+    }
+
+    func exitSessionInspection() {
+        inspectingSessionId = nil
+        inspectingSessionTitle = nil
+        inspectedEntries.removeAll()
+    }
+
+    private func refreshInspectedSession(_ targetId: String) {
+        sendRpc(method: "get_messages", params: ["sessionId": targetId]) { [weak self] obj in
+            guard let self, self.inspectingSessionId == targetId else { return }
+            guard let ok = obj["ok"] as? Bool, ok,
+                  let res = obj["result"] as? [String: Any] else { return }
+            if let title = res["title"] as? String, !title.isEmpty {
+                self.inspectingSessionTitle = title
+            }
+            let agentName = (res["agent"] as? String) ?? self.activeAgent
+            if let msgs = res["messages"] as? [[String: Any]] {
+                self.inspectedEntries = self.buildEntries(from: msgs, defaultAgent: agentName)
+            }
+        }
     }
 
     func openRightPanel(_ tab: RightPanelTab) {
@@ -1412,7 +1463,7 @@ final class AnvilClient: ObservableObject {
                 }
                 if let snap = res["snapshot"] as? [String: Any] {
                     applySnapshot(snap, hydrateMessages: hydrateNow)
-                } else if res["sessionId"] != nil {
+                } else if method != "get_messages", res["sessionId"] != nil {
                     applySnapshot(res, hydrateMessages: hydrateNow)
                 }
                 if actionStr != "clear", let output = res["output"] as? String, !output.isEmpty {
@@ -1565,6 +1616,9 @@ final class AnvilClient: ObservableObject {
             let wasAborted = (data["aborted"] as? Bool) ?? false
             isBusy = false
             runningSessionIds.remove(sessionId)
+            if let inspectingId = inspectingSessionId {
+                refreshInspectedSession(inspectingId)
+            }
             if let rawLat = data["latency"],
                let decodedLat = WireDecoder.decode(TurnLatencyDTO.self, from: rawLat) {
                 var updated = latencySummary
@@ -1644,6 +1698,9 @@ final class AnvilClient: ObservableObject {
             if let rawSessions = data["sessions"],
                let decoded = WireDecoder.decode([SessionDTO].self, from: rawSessions) {
                 sessions = decoded.map { $0.toDomain() }
+            }
+            if let inspectingId = inspectingSessionId {
+                refreshInspectedSession(inspectingId)
             }
 
         case "log":
@@ -1801,6 +1858,10 @@ final class AnvilClient: ObservableObject {
     }
 
     private func hydrateEntries(from messages: [[String: Any]]) {
+        entries = buildEntries(from: messages, defaultAgent: activeAgent)
+    }
+
+    private func buildEntries(from messages: [[String: Any]], defaultAgent: String) -> [ChatEntry] {
         var rebuilt: [ChatEntry] = []
         var toolTargets: [String: String] = [:]
 
@@ -1840,7 +1901,7 @@ final class AnvilClient: ObservableObject {
                 if !combined.isEmpty || !attachLabels.isEmpty {
                     rebuilt.append(ChatEntry(
                         id: msgId,
-                        kind: .user(agent: activeAgent, attachments: attachLabels),
+                        kind: .user(agent: defaultAgent, attachments: attachLabels),
                         text: combined,
                         timestamp: date
                     ))
@@ -1905,10 +1966,9 @@ final class AnvilClient: ObservableObject {
         }
 
         if rebuilt.count > Self.maxFeedItems {
-            entries = Array(rebuilt.suffix(Self.maxFeedItems))
-        } else {
-            entries = rebuilt
+            return Array(rebuilt.suffix(Self.maxFeedItems))
         }
+        return rebuilt
     }
 
     private func parseMcpServers(_ srvs: [[String: Any]]) {

@@ -51,56 +51,107 @@ struct TranscriptScrollView: View {
     let showThinking: Bool
 
     var body: some View {
-        let blocks = TranscriptBlockBuilder.build(from: client.entries)
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    if client.entries.isEmpty && !client.isBusy {
-                        EmptyStateView(client: client) { quick in
-                            client.sendUserInput(quick)
-                        }
-                    }
+        let isInspecting = client.inspectingSessionId != nil
+        let displayedEntries = isInspecting ? client.inspectedEntries : client.entries
+        let blocks = TranscriptBlockBuilder.build(from: displayedEntries)
+        let inspectedRunning = client.inspectingSessionId.map { client.runningSessionIds.contains($0) } ?? false
 
-                    ForEach(blocks) { block in
-                        switch block {
-                        case .entry(let entry):
-                            EntryRowView(entry: entry, showThinking: showThinking)
-                                .id(block.id)
-                        case .toolGroup(_, let tools):
-                            ActivityGroupCardView(tools: tools)
-                                .id(block.id)
-                        }
+        VStack(spacing: 0) {
+            if isInspecting {
+                HStack(spacing: 8) {
+                    if inspectedRunning {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.75)
+                            .frame(width: 12, height: 12)
+                    } else {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .font(.caption)
+                            .foregroundStyle(Color.purple)
                     }
+                    Text(client.inspectingSessionTitle ?? "Sub-session")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color(nsColor: .labelColor))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text(inspectedRunning ? "Live view" : "Read-only preview")
+                        .font(.caption2)
+                        .foregroundStyle(Color.secondary)
+                    Spacer()
+                    Button("Back to Active Session") {
+                        client.exitSessionInspection()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Color.accentColor.opacity(0.08))
+                Divider()
+            }
 
-                    if client.isBusy {
-                        LiveStreamView(
-                            streamState: client.streamState,
-                            showThinking: showThinking,
-                            onTextDelta: {
-                                proxy.scrollTo("live-stream", anchor: .bottom)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if !isInspecting && displayedEntries.isEmpty && !client.isBusy {
+                            EmptyStateView(client: client) { quick in
+                                client.sendUserInput(quick)
                             }
-                        )
-                        .id("live-stream")
-                    }
+                        }
 
-                    if let permReq = client.pendingPermission {
-                        InlinePermissionCardView(request: permReq, client: client)
-                            .id("inline-permission")
+                        ForEach(blocks) { block in
+                            switch block {
+                            case .entry(let entry):
+                                EntryRowView(entry: entry, showThinking: showThinking)
+                                    .id(block.id)
+                            case .toolGroup(_, let tools):
+                                ActivityGroupCardView(tools: tools)
+                                    .id(block.id)
+                            }
+                        }
+
+                        if isInspecting && inspectedRunning {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Subagent is working… updates appear live as steps complete.")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.secondary)
+                            }
+                            .padding(.top, 4)
+                            .id("subagent-live")
+                        }
+
+                        if !isInspecting && client.isBusy {
+                            LiveStreamView(
+                                streamState: client.streamState,
+                                showThinking: showThinking,
+                                onTextDelta: {
+                                    proxy.scrollTo("live-stream", anchor: .bottom)
+                                }
+                            )
+                            .id("live-stream")
+                        }
+
+                        if let permReq = client.pendingPermission {
+                            InlinePermissionCardView(request: permReq, client: client)
+                                .id("inline-permission")
+                        }
+                    }
+                    .padding(16)
+                }
+                .onChange(of: displayedEntries.count) { _, _ in
+                    if let lastBlock = TranscriptBlockBuilder.build(from: displayedEntries).last {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            proxy.scrollTo(lastBlock.id, anchor: .bottom)
+                        }
                     }
                 }
-                .padding(16)
-            }
-            .onChange(of: client.entries.count) { _, _ in
-                if let lastBlock = TranscriptBlockBuilder.build(from: client.entries).last {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo(lastBlock.id, anchor: .bottom)
-                    }
-                }
-            }
-            .onChange(of: client.pendingPermission?.id) { _, newId in
-                if newId != nil {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo("inline-permission", anchor: .bottom)
+                .onChange(of: client.pendingPermission?.id) { _, newId in
+                    if newId != nil {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            proxy.scrollTo("inline-permission", anchor: .bottom)
+                        }
                     }
                 }
             }

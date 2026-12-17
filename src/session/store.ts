@@ -799,6 +799,37 @@ export class SessionStore {
     return summaries.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
+  static readSessionMessages(
+    cwd: string,
+    sessionId: string,
+    customDir?: string
+  ): {
+    sessionId: string;
+    title: string;
+    agent?: string;
+    model?: string;
+    parentSessionId?: string;
+    isSubagent: boolean;
+    messages: Message[];
+  } | null {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) {
+      throw new Error(`Invalid session ID "${sessionId}"`);
+    }
+    const dir = customDir || path.join(getDataDir(), "sessions", projectHash(path.resolve(cwd)));
+    const filePath = path.join(dir, `${sessionId}.jsonl`);
+    if (!fs.existsSync(filePath)) return null;
+    const loaded = new SessionStore(cwd, sessionId, customDir);
+    return {
+      sessionId: loaded.id,
+      title: loaded.title,
+      agent: loaded.stickyAgent,
+      model: loaded.stickyModel,
+      parentSessionId: loaded.parentSessionId,
+      isSubagent: loaded.isSubagent,
+      messages: loaded.getAllActiveMessages(),
+    };
+  }
+
   static deleteSession(cwd: string, sessionId: string, customDir?: string): boolean {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) {
       throw new Error(`Invalid session ID "${sessionId}"`);
