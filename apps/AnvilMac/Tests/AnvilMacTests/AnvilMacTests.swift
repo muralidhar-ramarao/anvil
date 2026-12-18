@@ -171,6 +171,59 @@ final class AnvilMacTests: XCTestCase {
         }
     }
 
+    func testSessionTreeBuilderGroupsSubSessionsAndPropagatesRunningState() {
+        let now = Date()
+        let raw: [[String: Any]] = [
+            [
+                "id": "parent-1",
+                "title": "Build feature",
+                "messageCount": 6,
+                "updatedAt": now.timeIntervalSince1970 * 1000.0,
+                "model": "gemini/gemini-3.5-flash-lite",
+            ],
+            [
+                "id": "sub-1",
+                "title": "[explore] Audit auth",
+                "messageCount": 4,
+                "updatedAt": (now.timeIntervalSince1970 - 10) * 1000.0,
+                "agent": "explore",
+                "parentSessionId": "parent-1",
+                "isSubagent": true,
+            ],
+            [
+                "id": "sub-2",
+                "title": "[explore] Audit RPC",
+                "messageCount": 2,
+                "updatedAt": (now.timeIntervalSince1970 - 5) * 1000.0,
+                "agent": "explore",
+                "parentSessionId": "parent-1",
+                "isSubagent": true,
+            ],
+        ]
+
+        let sessions = WireDecoder.decode([SessionDTO].self, from: raw)!.map { $0.toDomain() }
+        let tree = SessionTreeBuilder.build(
+            sessions: sessions,
+            runningIds: ["sub-2"],
+            permissionWaitingIds: ["sub-1"]
+        )
+
+        XCTAssertEqual(tree.count, 1)
+        XCTAssertEqual(tree[0].parent.id, "parent-1")
+        XCTAssertEqual(tree[0].children.map(\.id), ["sub-1", "sub-2"])
+        XCTAssertTrue(tree[0].hasRunningChild)
+        XCTAssertTrue(tree[0].hasChildNeedingPermission)
+        XCTAssertEqual(tree[0].children[0].isRunning, false)
+        XCTAssertEqual(tree[0].children[0].needsPermission, true)
+        XCTAssertEqual(tree[0].children[1].isRunning, true)
+        XCTAssertEqual(tree[0].children[1].needsPermission, false)
+
+        // Searching by child title surfaces parent + matching child
+        let filtered = SessionTreeBuilder.build(sessions: sessions, searchQuery: "Audit RPC")
+        XCTAssertEqual(filtered.count, 1)
+        XCTAssertEqual(filtered[0].children.map(\.id), ["sub-2"])
+    }
+
     @MainActor
     func testBrowserControllerMultiTabAndConsoleCapture() {
         let controller = BrowserController(ephemeral: true)

@@ -54,7 +54,12 @@ program
     const openSessionPicker = opts.resume === true;
     if (opts.continue && !sessionId) {
       const recent = SessionStore.listSessions(cwd);
-      const preferred = recent.find((s) => s.messageCount > 0) ?? recent[0];
+      const topLevel = recent.filter((s) => !s.isSubagent && !s.parentSessionId);
+      const preferred =
+        topLevel.find((s) => s.messageCount > 0) ??
+        topLevel[0] ??
+        recent.find((s) => s.messageCount > 0) ??
+        recent[0];
       if (preferred) sessionId = preferred.id;
     }
 
@@ -292,7 +297,12 @@ program
     let sessionId: string | undefined = typeof opts.resume === "string" ? opts.resume : undefined;
     if (opts.continue && !sessionId) {
       const recent = SessionStore.listSessions(cwd);
-      const preferred = recent.find((s) => s.messageCount > 0) ?? recent[0];
+      const topLevel = recent.filter((s) => !s.isSubagent && !s.parentSessionId);
+      const preferred =
+        topLevel.find((s) => s.messageCount > 0) ??
+        topLevel[0] ??
+        recent.find((s) => s.messageCount > 0) ??
+        recent[0];
       if (preferred) sessionId = preferred.id;
     }
 

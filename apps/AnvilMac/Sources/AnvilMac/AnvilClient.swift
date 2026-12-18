@@ -60,6 +60,9 @@ final class AnvilClient: ObservableObject {
         SlashCommandItem(name: "new", usage: "/new", description: "Start a fresh session", source: "builtin"),
     ]
     @Published var sessions: [SessionItem] = []
+    @Published var runningSessionIds: Set<String> = []
+    @Published var permissionWaitingSessionIds: Set<String> = []
+    @Published var pendingPermissionsBySession: [String: PermissionPrompt] = [:]
     @Published var discoveredModels: [DiscoveredModel] = []
     @Published var contextStats: ContextStats = ContextStats()
     @Published var usageStats: UsageStats = UsageStats()
@@ -97,7 +100,11 @@ final class AnvilClient: ObservableObject {
     @Published var isBusy: Bool = false
     @Published var statusActivity: String? = nil
     @Published var connectionError: String? = nil
-    @Published var pendingPermission: PermissionPrompt? = nil
+
+    /// Pending permission prompt for the currently viewed session only (isolated per session).
+    var pendingPermission: PermissionPrompt? {
+        pendingPermissionsBySession[sessionId]
+    }
 
     private var process: Process?
     private var stdinPipe: Pipe?
@@ -378,7 +385,9 @@ final class AnvilClient: ObservableObject {
         isConnected = false
         isBusy = false
         statusActivity = nil
-        pendingPermission = nil
+        runningSessionIds.removeAll()
+        permissionWaitingSessionIds.removeAll()
+        pendingPermissionsBySession.removeAll()
         streamState.reset()
         queuedMessages.removeAll()
         pendingImmediateMessage = nil
@@ -618,6 +627,9 @@ final class AnvilClient: ObservableObject {
             timestamp: Date()
         ))
         isBusy = true
+        if !sessionId.isEmpty {
+            runningSessionIds.insert(sessionId)
+        }
         streamState.beginTurn()
 
         var rpcAttachments: [[String: Any]] = []
@@ -651,8 +663,14 @@ final class AnvilClient: ObservableObject {
     }
 
     func abort() {
-        pendingPermission = nil
-        sendRpc(method: "abort")
+        let targetId = sessionId
+        pendingPermissionsBySession.removeValue(forKey: targetId)
+        permissionWaitingSessionIds.remove(targetId)
+        var params: [String: Any] = [:]
+        if !targetId.isEmpty {
+            params["sessionId"] = targetId
+        }
+        sendRpc(method: "abort", params: params)
     }
 
     func ping(completion: @escaping (Bool, Int?) -> Void) {
@@ -732,6 +750,12 @@ final class AnvilClient: ObservableObject {
         queuedMessages.removeAll()
         pendingImmediateMessage = nil
         streamState.reset()
+        if let sid = sessionId {
+            self.sessionId = sid
+            self.isBusy = runningSessionIds.contains(sid)
+        } else {
+            self.isBusy = false
+        }
         var params: [String: Any] = [:]
         if let sid = sessionId {
             params["sessionId"] = sid
@@ -1330,7 +1354,8 @@ final class AnvilClient: ObservableObject {
 
     func respondPermission(allowed: Bool, scope: String = "once", pattern: String? = nil, feedback: String? = nil) {
         guard let req = pendingPermission else { return }
-        pendingPermission = nil
+        pendingPermissionsBySession.removeValue(forKey: req.sessionId)
+        permissionWaitingSessionIds.remove(req.sessionId)
         var decision: [String: Any] = ["allowed": allowed, "scope": scope]
         if let pattern { decision["pattern"] = pattern }
         if let feedback { decision["feedback"] = feedback }
@@ -1441,7 +1466,7 @@ final class AnvilClient: ObservableObject {
                 }
                 if let snap = res["snapshot"] as? [String: Any] {
                     applySnapshot(snap, hydrateMessages: hydrateNow)
-                } else if res["sessionId"] != nil {
+                } else if method != "get_messages", res["sessionId"] != nil {
                     applySnapshot(res, hydrateMessages: hydrateNow)
                 }
                 if actionStr != "clear", let output = res["output"] as? String, !output.isEmpty {
@@ -1489,17 +1514,33 @@ final class AnvilClient: ObservableObject {
             }
             refreshModels()
 
+        case "turn_start":
+            let evSid = (data["sessionId"] as? String) ?? sessionId
+            if !evSid.isEmpty {
+                runningSessionIds.insert(evSid)
+            }
+            if evSid == sessionId {
+                isBusy = true
+                streamState.beginTurn()
+            }
+
         case "text_delta":
+            let evSid = (data["sessionId"] as? String) ?? sessionId
+            guard evSid == sessionId else { return }
             if let chunk = data["text"] as? String {
                 streamState.text.append(chunk)
             }
 
         case "thinking_delta":
+            let evSid = (data["sessionId"] as? String) ?? sessionId
+            guard evSid == sessionId else { return }
             if let chunk = data["thinking"] as? String {
                 streamState.thinking.append(chunk)
             }
 
         case "stream_metrics":
+            let evSid = (data["sessionId"] as? String) ?? sessionId
+            guard evSid == sessionId else { return }
             if let tps = data["tokensPerSec"] as? Int {
                 streamState.tokensPerSec = tps
             }
@@ -1520,6 +1561,8 @@ final class AnvilClient: ObservableObject {
             }
 
         case "tool_start":
+            let evSid = (data["sessionId"] as? String) ?? sessionId
+            guard evSid == sessionId else { return }
             let tool = ToolExecution(
                 id: (data["id"] as? String) ?? UUID().uuidString,
                 name: (data["name"] as? String) ?? "tool",
@@ -1532,12 +1575,16 @@ final class AnvilClient: ObservableObject {
             streamState.runningTools.append(tool)
 
         case "tool_progress":
+            let evSid = (data["sessionId"] as? String) ?? sessionId
+            guard evSid == sessionId else { return }
             if let id = data["id"] as? String, let chunk = data["chunk"] as? String,
                let idx = streamState.runningTools.firstIndex(where: { $0.id == id }) {
                 streamState.runningTools[idx].output = String((streamState.runningTools[idx].output + chunk).suffix(4000))
             }
 
         case "tool_end":
+            let evSid = (data["sessionId"] as? String) ?? sessionId
+            guard evSid == sessionId else { return }
             let id = (data["id"] as? String) ?? UUID().uuidString
             streamState.runningTools.removeAll(where: { $0.id == id })
             let resObj = data["result"] as? [String: Any] ?? [:]
@@ -1555,6 +1602,8 @@ final class AnvilClient: ObservableObject {
             appendEntry(ChatEntry(id: UUID().uuidString, kind: .tool(tool), text: "", timestamp: Date()))
 
         case "message_complete":
+            let evSid = (data["sessionId"] as? String) ?? sessionId
+            guard evSid == sessionId else { return }
             if let msg = data["message"] as? [String: Any],
                let role = msg["role"] as? String {
                 if role == "user",
@@ -1597,19 +1646,20 @@ final class AnvilClient: ObservableObject {
             }
 
         case "permission_request":
-            let inputObj = data["input"] ?? [:]
-            let prettyData = try? JSONSerialization.data(withJSONObject: inputObj, options: [.prettyPrinted])
-            let prettyStr = prettyData.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-            pendingPermission = PermissionPrompt(
-                requestId: (data["requestId"] as? String) ?? "",
-                tool: (data["tool"] as? String) ?? "tool",
-                target: (data["target"] as? String) ?? "",
-                description: (data["description"] as? String) ?? "",
-                argsPretty: prettyStr
-            )
+            let reqSid = (data["sessionId"] as? String) ?? sessionId
+            let prompt = Self.parsePermissionPrompt(data, fallbackSessionId: reqSid)
+            pendingPermissionsBySession[reqSid] = prompt
+            if !reqSid.isEmpty {
+                permissionWaitingSessionIds.insert(reqSid)
+            }
 
         case "turn_end":
+            let evSid = (data["sessionId"] as? String) ?? sessionId
             let wasAborted = (data["aborted"] as? Bool) ?? false
+            runningSessionIds.remove(evSid)
+            pendingPermissionsBySession.removeValue(forKey: evSid)
+            permissionWaitingSessionIds.remove(evSid)
+            guard evSid == sessionId else { return }
             isBusy = false
             if let rawLat = data["latency"],
                let decodedLat = WireDecoder.decode(TurnLatencyDTO.self, from: rawLat) {
@@ -1678,9 +1728,24 @@ final class AnvilClient: ObservableObject {
             }
 
         case "todos_updated":
+            let evSid = (data["sessionId"] as? String) ?? sessionId
+            guard evSid == sessionId else { return }
             if let rawTodos = data["todos"],
                let decoded = WireDecoder.decode([TodoItemDTO].self, from: rawTodos) {
                 taskSteps = decoded.map { $0.toDomain() }
+            }
+
+        case "sessions_updated":
+            if let rawRunning = data["runningSessionIds"] as? [String] {
+                runningSessionIds = Set(rawRunning)
+                isBusy = runningSessionIds.contains(sessionId)
+            }
+            if let rawWaiting = data["permissionWaitingSessionIds"] as? [String] {
+                permissionWaitingSessionIds = Set(rawWaiting)
+            }
+            if let rawSessions = data["sessions"],
+               let decoded = WireDecoder.decode([SessionDTO].self, from: rawSessions) {
+                sessions = decoded.map { $0.toDomain() }
             }
 
         case "log":
@@ -1823,6 +1888,24 @@ final class AnvilClient: ObservableObject {
             taskSteps = decoded.map { $0.toDomain() }
         }
 
+        if let rawRunning = snap["runningSessionIds"] as? [String] {
+            runningSessionIds = Set(rawRunning)
+            isBusy = runningSessionIds.contains(sessionId)
+        }
+
+        if let rawWaiting = snap["permissionWaitingSessionIds"] as? [String] {
+            permissionWaitingSessionIds = Set(rawWaiting)
+        }
+
+        if let rawPerms = snap["pendingPermissions"] as? [[String: Any]] {
+            var nextMap: [String: PermissionPrompt] = [:]
+            for item in rawPerms {
+                let sid = (item["sessionId"] as? String) ?? sessionId
+                nextMap[sid] = Self.parsePermissionPrompt(item, fallbackSessionId: sid)
+            }
+            pendingPermissionsBySession = nextMap
+        }
+
         if let rawSessions = snap["sessions"],
            let decoded = WireDecoder.decode([SessionDTO].self, from: rawSessions) {
             sessions = decoded.map { $0.toDomain() }
@@ -1833,7 +1916,26 @@ final class AnvilClient: ObservableObject {
         }
     }
 
+    private static func parsePermissionPrompt(_ data: [String: Any], fallbackSessionId: String) -> PermissionPrompt {
+        let inputObj = data["input"] ?? [:]
+        let prettyData = try? JSONSerialization.data(withJSONObject: inputObj, options: [.prettyPrinted])
+        let prettyStr = prettyData.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        return PermissionPrompt(
+            requestId: (data["requestId"] as? String) ?? "",
+            sessionId: (data["sessionId"] as? String) ?? fallbackSessionId,
+            agentName: data["agentName"] as? String,
+            tool: (data["tool"] as? String) ?? "tool",
+            target: (data["target"] as? String) ?? "",
+            description: (data["description"] as? String) ?? "",
+            argsPretty: prettyStr
+        )
+    }
+
     private func hydrateEntries(from messages: [[String: Any]]) {
+        entries = buildEntries(from: messages, defaultAgent: activeAgent)
+    }
+
+    private func buildEntries(from messages: [[String: Any]], defaultAgent: String) -> [ChatEntry] {
         var rebuilt: [ChatEntry] = []
         var toolTargets: [String: String] = [:]
 
@@ -1873,7 +1975,7 @@ final class AnvilClient: ObservableObject {
                 if !combined.isEmpty || !attachLabels.isEmpty {
                     rebuilt.append(ChatEntry(
                         id: msgId,
-                        kind: .user(agent: activeAgent, attachments: attachLabels),
+                        kind: .user(agent: defaultAgent, attachments: attachLabels),
                         text: combined,
                         timestamp: date
                     ))
@@ -1938,10 +2040,9 @@ final class AnvilClient: ObservableObject {
         }
 
         if rebuilt.count > Self.maxFeedItems {
-            entries = Array(rebuilt.suffix(Self.maxFeedItems))
-        } else {
-            entries = rebuilt
+            return Array(rebuilt.suffix(Self.maxFeedItems))
         }
+        return rebuilt
     }
 
     private func parseMcpServers(_ srvs: [[String: Any]]) {
