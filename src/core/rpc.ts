@@ -9,6 +9,7 @@ import type {
   EffortLevel,
   ExecutionMode,
   McpServerState,
+  Message,
   PermissionDecision,
   PermissionRequest,
 } from "../types.js";
@@ -118,17 +119,23 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
     send(frame);
   };
 
-  const pendingPerms = new Map<string, (decision: PermissionDecision) => void>();
+  interface PendingPermEntry {
+    sessionId: string;
+    payload: Record<string, unknown>;
+    resolve: (decision: PermissionDecision) => void;
+  }
+  const pendingPerms = new Map<string, PendingPermEntry>();
   let permCounter = 1;
 
   const pendingBrowserCalls = new Map<string, (result: BrowserCommandResult) => void>();
   let browserCounter = 1;
 
-  const resolvePendingPermissions = (feedback: string) => {
-    for (const resolve of pendingPerms.values()) {
-      resolve({ allowed: false, feedback });
+  const resolvePendingPermissions = (feedback: string, targetSessionId?: string) => {
+    for (const [reqId, entry] of Array.from(pendingPerms.entries())) {
+      if (targetSessionId && entry.sessionId !== targetSessionId) continue;
+      pendingPerms.delete(reqId);
+      entry.resolve({ allowed: false, feedback });
     }
-    pendingPerms.clear();
   };
 
   const resolvePendingBrowserCalls = (error: string) => {
@@ -170,14 +177,18 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
     (request: PermissionRequest) =>
       new Promise<PermissionDecision>((resolve) => {
         const requestId = `perm_${permCounter++}_${Date.now()}`;
-        pendingPerms.set(requestId, resolve);
-        emitEvent("permission_request", {
+        const ownerSessionId = request.sessionId || runtime.session.id;
+        const payload: Record<string, unknown> = {
           requestId,
+          sessionId: ownerSessionId,
+          agentName: request.agentName,
           tool: request.tool,
           target: request.target,
           description: request.description,
           input: request.input,
-        });
+        };
+        pendingPerms.set(requestId, { sessionId: ownerSessionId, payload, resolve });
+        emitEvent("permission_request", payload);
       })
   );
 
@@ -203,6 +214,96 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       servers: (data.servers ?? []).map(serializeMcpServer),
     });
   });
+
+  const MAX_WIRE_MESSAGES = 250;
+  const MAX_WIRE_TOOL_CHARS = 16_384;
+
+  /**
+   * Prepares messages for stdio NDJSON transport:
+   * - Caps history to the most recent 250 messages (matching GUI feed cap)
+   * - Strips multi-MB base64 `image.data` blobs (GUI only renders attachment counts, not raw PNGs)
+   * - Caps oversized `tool_result` outputs & diffs to 16 KB
+   */
+  const serializeMessagesForWire = (messages: Message[]): Message[] => {
+    const sliced =
+      messages.length > MAX_WIRE_MESSAGES
+        ? messages.slice(messages.length - MAX_WIRE_MESSAGES)
+        : messages;
+    return sliced.map((msg) => ({
+      ...msg,
+      content: msg.content.map((part): ContentPart => {
+        if (part.type === "image") {
+          return {
+            type: "image",
+            mediaType: part.mediaType,
+            data: "",
+          };
+        }
+        if (part.type === "tool_result") {
+          const content =
+            part.content.length > MAX_WIRE_TOOL_CHARS
+              ? `${part.content.slice(0, MAX_WIRE_TOOL_CHARS)}\n…(truncated)`
+              : part.content;
+          const diff =
+            part.diff && part.diff.length > MAX_WIRE_TOOL_CHARS
+              ? `${part.diff.slice(0, MAX_WIRE_TOOL_CHARS)}\n…(truncated)`
+              : part.diff;
+          return { ...part, content, ...(diff !== undefined ? { diff } : {}) };
+        }
+        return part;
+      }),
+    }));
+  };
+
+  const listAnnotatedSessions = (limit = 100) => {
+    const runningSet = new Set(runtime.getRunningSessionIds());
+    const permWaitingSet = new Set(runtime.getPermissionWaitingSessionIds());
+    return SessionStore.listSessions(runtime.cwd)
+      .slice(0, limit)
+      .map((s) => ({
+        ...s,
+        isRunning: runningSet.has(s.id),
+        needsPermission: permWaitingSet.has(s.id),
+      }));
+  };
+
+  /**
+   * Fast lightweight payload for `switch_session` — omits static workspace metadata
+   * (providers, plugins, skills, commands, agentsDetailed, mcpServers) that never changes
+   * when moving between sessions in the same workspace.
+   */
+  const buildSessionSwitchPayload = (includeSessions: boolean): Record<string, unknown> => {
+    const payload: Record<string, unknown> = {
+      sessionId: runtime.session.id,
+      mode: runtime.getActiveMode(),
+      model: runtime.getActiveModel(),
+      effort: runtime.getEffort(),
+      agent: runtime.getActiveAgentRaw(),
+      todos: runtime.session.getTodos(),
+      usage: runtime.session.getTotalUsage(),
+      context: runtime.getContextBreakdown(),
+      latency: runtime.getLatencySummary(),
+      runningSessionIds: runtime.getRunningSessionIds(),
+      permissionWaitingSessionIds: runtime.getPermissionWaitingSessionIds(),
+      messages: serializeMessagesForWire(runtime.session.getAllActiveMessages()),
+    };
+    if (includeSessions) {
+      payload.sessions = listAnnotatedSessions(100);
+    }
+    return payload;
+  };
+
+  runtime.on(
+    "sessions_updated",
+    (data: { runningSessionIds?: string[]; permissionWaitingSessionIds?: string[] }) => {
+      emitEvent("sessions_updated", {
+        runningSessionIds: data.runningSessionIds ?? runtime.getRunningSessionIds(),
+        permissionWaitingSessionIds:
+          data.permissionWaitingSessionIds ?? runtime.getPermissionWaitingSessionIds(),
+        sessions: listAnnotatedSessions(100),
+      });
+    }
+  );
 
   const buildSnapshot = (options?: SnapshotOptions) => {
     const includeMessages = options?.includeMessages ?? false;
@@ -264,12 +365,15 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       usage: runtime.session.getTotalUsage(),
       context: runtime.getContextBreakdown(),
       latency: runtime.getLatencySummary(),
+      runningSessionIds: runtime.getRunningSessionIds(),
+      permissionWaitingSessionIds: runtime.getPermissionWaitingSessionIds(),
+      pendingPermissions: Array.from(pendingPerms.values()).map((e) => e.payload),
     };
     if (includeSessions) {
-      snap.sessions = SessionStore.listSessions(runtime.cwd).slice(0, options?.sessionLimit ?? 50);
+      snap.sessions = listAnnotatedSessions(options?.sessionLimit ?? 100);
     }
     if (includeMessages) {
-      snap.messages = runtime.session.getAllActiveMessages();
+      snap.messages = serializeMessagesForWire(runtime.session.getAllActiveMessages());
     }
     return snap;
   };
@@ -370,10 +474,23 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       }
 
       case "get_messages": {
-        validateRpcParams("get_messages", rawParams);
+        const p = validateRpcParams("get_messages", rawParams);
+        if (p.sessionId && p.sessionId !== runtime.session.id) {
+          const loaded = SessionStore.readSessionMessages(runtime.cwd, p.sessionId);
+          if (!loaded) {
+            throw new RpcError("NOT_FOUND", `Session "${p.sessionId}" not found.`);
+          }
+          sendOk(id, {
+            ...loaded,
+            isRunning: runtime.getRunningSessionIds().includes(loaded.sessionId),
+          });
+          return;
+        }
         sendOk(id, {
           sessionId: runtime.session.id,
-          messages: runtime.session.getAllActiveMessages(),
+          title: runtime.session.getSummary().title,
+          isRunning: runtime.getRunningSessionIds().includes(runtime.session.id),
+          messages: serializeMessagesForWire(runtime.session.getAllActiveMessages()),
         });
         return;
       }
@@ -381,7 +498,8 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       case "get_sessions": {
         const p = validateRpcParams("get_sessions", rawParams);
         sendOk(id, {
-          sessions: SessionStore.listSessions(runtime.cwd).slice(0, p.limit ?? 50),
+          sessions: listAnnotatedSessions(p.limit ?? 100),
+          runningSessionIds: runtime.getRunningSessionIds(),
         });
         return;
       }
@@ -461,14 +579,14 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
 
       case "permission_response": {
         const p = validateRpcParams("permission_response", rawParams);
-        const resolver = pendingPerms.get(p.requestId);
-        if (!resolver) {
+        const entry = pendingPerms.get(p.requestId);
+        if (!entry) {
           throw new RpcError("NOT_FOUND", `Unknown permission requestId: ${p.requestId}`);
         }
         pendingPerms.delete(p.requestId);
         const decision: PermissionDecision = p.decision ?? { allowed: false };
-        resolver(decision);
-        sendOk(id, { resolved: p.requestId });
+        entry.resolve(decision);
+        sendOk(id, { resolved: p.requestId, sessionId: entry.sessionId });
         return;
       }
 
@@ -532,11 +650,14 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       }
 
       case "abort": {
-        validateRpcParams("abort", rawParams);
-        resolvePendingPermissions("Turn aborted by user");
-        resolvePendingBrowserCalls("Turn aborted by user");
-        runtime.abort();
-        sendOk(id, { aborted: true });
+        const p = validateRpcParams("abort", rawParams);
+        const targetSid = p.sessionId || runtime.session.id;
+        resolvePendingPermissions("Turn aborted by user", targetSid);
+        if (!p.sessionId || targetSid === runtime.session.id) {
+          resolvePendingBrowserCalls("Turn aborted by user");
+        }
+        runtime.abort(targetSid);
+        sendOk(id, { aborted: true, sessionId: targetSid });
         return;
       }
 
@@ -546,7 +667,9 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
           p.sessionId,
           p.overrideModel ? { overrideModel: p.overrideModel } : undefined
         );
-        sendOk(id, buildSnapshot({ includeMessages: true, includeSessions: true }));
+        // Only rescan session list on disk when creating a new session or overriding its sticky model
+        const needsSessionList = !p.sessionId || Boolean(p.overrideModel);
+        sendOk(id, buildSessionSwitchPayload(needsSessionList));
         return;
       }
 
@@ -555,6 +678,33 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
         const deleted = runtime.deleteSession(p.sessionId);
         sendOk(id, {
           deleted,
+          snapshot: buildSnapshot({ includeMessages: true, includeSessions: true }),
+        });
+        return;
+      }
+
+      case "rewind_session": {
+        const p = validateRpcParams("rewind_session", rawParams);
+        if (turnInFlight) {
+          throw new RpcError(
+            "BUSY",
+            "Cannot rewind while a turn is in progress. Abort the active turn first."
+          );
+        }
+        const res = runtime.rewindToMessage(p.messageId, {
+          includeMessage: p.includeMessage,
+          restoreFiles: p.restoreFiles,
+        });
+        if (!res.ok) {
+          throw new RpcError("NOT_FOUND", `Message "${p.messageId}" was not found in active session.`);
+        }
+        sendOk(id, {
+          action: "hydrate_session",
+          rewound: true,
+          removedMessages: res.removedMessages,
+          restoredPrompt: res.restoredPrompt,
+          restoredFiles: res.restoredFiles,
+          deletedFiles: res.deletedFiles,
           snapshot: buildSnapshot({ includeMessages: true, includeSessions: true }),
         });
         return;

@@ -27,6 +27,8 @@ export const RPC_CAPABILITIES = [
   "web_search",
   "browser",
   "model_health",
+  "subagent_sessions",
+  "rewind",
 ] as const;
 
 export type RpcCapability = (typeof RPC_CAPABILITIES)[number];
@@ -75,6 +77,7 @@ export const RPC_EVENT_NAMES = [
   "permission_request",
   "provider_auth_updated",
   "browser_command",
+  "sessions_updated",
 ] as const;
 
 export type RpcEventName = (typeof RPC_EVENT_NAMES)[number];
@@ -151,7 +154,12 @@ export const RPC_PARAM_SCHEMAS = {
   get_state: z.object({
     includeSessions: z.boolean().optional(),
   }),
-  get_messages: z.object({}),
+  get_messages: z.object({
+    sessionId: z
+      .string()
+      .regex(/^[a-zA-Z0-9_-]{1,128}$/, "Invalid sessionId")
+      .optional(),
+  }),
   get_sessions: z.object({
     limit: z.number().int().min(1).max(200).optional(),
   }),
@@ -271,13 +279,22 @@ export const RPC_PARAM_SCHEMAS = {
   set_yolo: z.object({
     enabled: z.boolean(),
   }),
-  abort: z.object({}).passthrough(),
+  abort: z
+    .object({
+      sessionId: z.string().min(1).optional(),
+    })
+    .passthrough(),
   switch_session: z.object({
     sessionId: z.string().min(1).optional(),
     overrideModel: z.string().trim().min(1).optional(),
   }),
   delete_session: z.object({
     sessionId: z.string().trim().min(1, "sessionId is required"),
+  }),
+  rewind_session: z.object({
+    messageId: z.string().trim().min(1, "messageId is required"),
+    includeMessage: z.boolean().optional(),
+    restoreFiles: z.boolean().optional().default(false),
   }),
   list_models: z.object({
     live: z.boolean().optional().default(true),

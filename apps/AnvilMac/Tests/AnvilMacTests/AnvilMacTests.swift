@@ -171,6 +171,59 @@ final class AnvilMacTests: XCTestCase {
         }
     }
 
+    func testSessionTreeBuilderGroupsSubSessionsAndPropagatesRunningState() {
+        let now = Date()
+        let raw: [[String: Any]] = [
+            [
+                "id": "parent-1",
+                "title": "Build feature",
+                "messageCount": 6,
+                "updatedAt": now.timeIntervalSince1970 * 1000.0,
+                "model": "gemini/gemini-3.5-flash-lite",
+            ],
+            [
+                "id": "sub-1",
+                "title": "[explore] Audit auth",
+                "messageCount": 4,
+                "updatedAt": (now.timeIntervalSince1970 - 10) * 1000.0,
+                "agent": "explore",
+                "parentSessionId": "parent-1",
+                "isSubagent": true,
+            ],
+            [
+                "id": "sub-2",
+                "title": "[explore] Audit RPC",
+                "messageCount": 2,
+                "updatedAt": (now.timeIntervalSince1970 - 5) * 1000.0,
+                "agent": "explore",
+                "parentSessionId": "parent-1",
+                "isSubagent": true,
+            ],
+        ]
+
+        let sessions = WireDecoder.decode([SessionDTO].self, from: raw)!.map { $0.toDomain() }
+        let tree = SessionTreeBuilder.build(
+            sessions: sessions,
+            runningIds: ["sub-2"],
+            permissionWaitingIds: ["sub-1"]
+        )
+
+        XCTAssertEqual(tree.count, 1)
+        XCTAssertEqual(tree[0].parent.id, "parent-1")
+        XCTAssertEqual(tree[0].children.map(\.id), ["sub-1", "sub-2"])
+        XCTAssertTrue(tree[0].hasRunningChild)
+        XCTAssertTrue(tree[0].hasChildNeedingPermission)
+        XCTAssertEqual(tree[0].children[0].isRunning, false)
+        XCTAssertEqual(tree[0].children[0].needsPermission, true)
+        XCTAssertEqual(tree[0].children[1].isRunning, true)
+        XCTAssertEqual(tree[0].children[1].needsPermission, false)
+
+        // Searching by child title surfaces parent + matching child
+        let filtered = SessionTreeBuilder.build(sessions: sessions, searchQuery: "Audit RPC")
+        XCTAssertEqual(filtered.count, 1)
+        XCTAssertEqual(filtered[0].children.map(\.id), ["sub-2"])
+    }
+
     @MainActor
     func testBrowserControllerMultiTabAndConsoleCapture() {
         let controller = BrowserController(ephemeral: true)
@@ -284,5 +337,56 @@ final class AnvilMacTests: XCTestCase {
         XCTAssertTrue(decoded[3].isPaidBadge)
         XCTAssertEqual(decoded[3].tierBadgeText, "Paid")
         XCTAssertEqual(decoded[3].menuRowTitle(), "Claude Sonnet 4.5 — Paid")
+    }
+
+    func testMarkdownSegmentParserSplitsProseAndFencedCodeBlocks() {
+        let md = """
+        Here is a summary:
+
+        ```swift
+        let x = 42
+        print(x)
+        ```
+
+        And a nested markdown block:
+
+        ````markdown
+        # Title
+        ```ts
+        const a = 1
+        ```
+        ````
+        """
+        let segments = MarkdownSegmentParser.parse(md)
+        XCTAssertEqual(segments.count, 4)
+        XCTAssertEqual(segments[0], .prose("Here is a summary:\n"))
+        XCTAssertEqual(segments[1], .codeBlock(language: "swift", code: "let x = 42\nprint(x)"))
+        XCTAssertEqual(segments[2], .prose("\nAnd a nested markdown block:\n"))
+        XCTAssertEqual(
+            segments[3],
+            .codeBlock(language: "markdown", code: "# Title\n```ts\nconst a = 1\n```")
+        )
+    }
+
+    func testChatTimestampFormatterFormatsSameDayAndPriorDay() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let locale = Locale(identifier: "en_US_POSIX")
+
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 15, minute: 30, second: 0))!
+        let earlierToday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 15, minute: 10, second: 8))!
+        let yesterday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 9, minute: 45, second: 0))!
+
+        let sameDayText = ChatTimestampFormatter.compact(earlierToday, now: now, calendar: calendar, locale: locale)
+        XCTAssertFalse(sameDayText.contains("Dec"))
+        XCTAssertTrue(sameDayText.contains("3:10") || sameDayText.contains("15:10"))
+
+        let priorDayText = ChatTimestampFormatter.compact(yesterday, now: now, calendar: calendar, locale: locale)
+        XCTAssertTrue(priorDayText.contains("Dec"))
+        XCTAssertTrue(priorDayText.contains("16"))
+
+        let detailedText = ChatTimestampFormatter.detailed(earlierToday, calendar: calendar, locale: locale)
+        XCTAssertTrue(detailedText.contains("2026"))
+        XCTAssertTrue(detailedText.contains("08"))
     }
 }

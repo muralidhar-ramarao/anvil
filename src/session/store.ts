@@ -51,12 +51,20 @@ export class SessionStore {
   private originalModel?: string;
   private stickyModel?: string;
   private stickyAgent?: string;
+  private parentSessionId?: string;
+  private isSubagent = false;
 
   constructor(
     cwd: string,
     sessionId?: string,
     customDir?: string,
-    initialMeta?: { model?: string; agent?: string }
+    initialMeta?: {
+      model?: string;
+      agent?: string;
+      parentSessionId?: string;
+      title?: string;
+      isSubagent?: boolean;
+    }
   ) {
     this.cwd = path.resolve(cwd);
     this.id = sessionId || generateSessionUuid();
@@ -71,6 +79,11 @@ export class SessionStore {
       this.originalModel = initialMeta?.model;
       this.stickyModel = initialMeta?.model;
       this.stickyAgent = initialMeta?.agent;
+      this.parentSessionId = initialMeta?.parentSessionId;
+      this.isSubagent = Boolean(initialMeta?.isSubagent || initialMeta?.parentSessionId);
+      if (initialMeta?.title && initialMeta.title.trim()) {
+        this.title = initialMeta.title.trim().slice(0, 72);
+      }
       this.appendNode({
         id: generateId("meta"),
         parentId: null,
@@ -82,6 +95,8 @@ export class SessionStore {
           title: this.title,
           ...(this.stickyModel ? { model: this.stickyModel, originalModel: this.originalModel } : {}),
           ...(this.stickyAgent ? { agent: this.stickyAgent } : {}),
+          ...(this.parentSessionId ? { parentSessionId: this.parentSessionId } : {}),
+          ...(this.isSubagent ? { isSubagent: true } : {}),
         },
       });
       try {
@@ -119,6 +134,14 @@ export class SessionStore {
           }
           if (typeof node.metadata?.agent === "string") {
             this.stickyAgent = node.metadata.agent;
+          }
+          if (typeof node.metadata?.parentSessionId === "string") {
+            this.parentSessionId = node.metadata.parentSessionId;
+          }
+          if (typeof node.metadata?.isSubagent === "boolean") {
+            this.isSubagent = node.metadata.isSubagent;
+          } else if (this.parentSessionId) {
+            this.isSubagent = true;
           }
         }
         if (node.type === "model_change" && typeof node.model === "string" && node.model.trim()) {
@@ -409,6 +432,105 @@ export class SessionStore {
     return true;
   }
 
+  /**
+   * Rewinds the active conversation branch to a target message node (non-destructively via a persistent
+   * `branch_label` pointer so history remains intact in JSONL and survives restarts).
+   *
+   * - `includeMessage: false` (typical for rewinding to a user prompt): moves head to the node *before*
+   *   the target message and returns `restoredPrompt` so the caller can pre-fill the composer.
+   * - `includeMessage: true` (typical for rewinding to an assistant reply): keeps everything up through
+   *   the target message and drops subsequent turns.
+   * - `restoreFiles: true`: reverts file checkpoints recorded after the rewind point in reverse order.
+   */
+  rewindToMessage(
+    messageId: string,
+    opts?: { includeMessage?: boolean; restoreFiles?: boolean }
+  ): {
+    ok: boolean;
+    headId: string | null;
+    removedMessages: number;
+    restoredPrompt?: string;
+    restoredFiles: string[];
+    deletedFiles: string[];
+  } {
+    const activePath = this.getActivePath();
+    const targetIdx = activePath.findIndex(
+      (n) => n.id === messageId || n.message?.id === messageId
+    );
+    if (targetIdx === -1) {
+      return {
+        ok: false,
+        headId: this.headId,
+        removedMessages: 0,
+        restoredFiles: [],
+        deletedFiles: [],
+      };
+    }
+
+    const targetNode = activePath[targetIdx];
+    const includeMessage = opts?.includeMessage ?? targetNode.message?.role !== "user";
+    const keepEndIdx = includeMessage ? targetIdx : targetIdx - 1;
+    const newParentId = keepEndIdx >= 0 ? activePath[keepEndIdx].id : null;
+
+    const discardedNodes = activePath.slice(keepEndIdx + 1);
+    const removedMessages = discardedNodes.filter((n) => n.type === "message").length;
+
+    let restoredPrompt: string | undefined;
+    if (!includeMessage && targetNode.message?.role === "user") {
+      const text = targetNode.message.content
+        .filter((p) => p.type === "text")
+        .map((p) => (p.type === "text" ? p.text : ""))
+        .join("\n")
+        .trim();
+      if (text) restoredPrompt = text;
+    }
+
+    const restoredFiles: string[] = [];
+    const deletedFiles: string[] = [];
+    if (opts?.restoreFiles) {
+      const checkpoints = discardedNodes.filter(
+        (n) => n.type === "checkpoint" && Array.isArray(n.snapshots) && n.snapshots.length > 0
+      );
+      for (let i = checkpoints.length - 1; i >= 0; i--) {
+        const snaps = checkpoints[i].snapshots ?? [];
+        for (const snap of snaps) {
+          if (snap.existed && snap.content !== null) {
+            fs.mkdirSync(path.dirname(snap.path), { recursive: true });
+            fs.writeFileSync(snap.path, snap.content, "utf8");
+            if (!restoredFiles.includes(snap.path)) restoredFiles.push(snap.path);
+          } else if (!snap.existed && fs.existsSync(snap.path)) {
+            fs.unlinkSync(snap.path);
+            if (!deletedFiles.includes(snap.path)) deletedFiles.push(snap.path);
+          }
+        }
+      }
+    }
+
+    // Persist the rewind as a branch pointer so reloading/restarting opens at the rewound head
+    this.appendNode({
+      id: generateId("rwd"),
+      parentId: newParentId,
+      timestamp: Date.now(),
+      type: "branch_label",
+      label: `rewind:${messageId}`,
+    });
+
+    // Rebuild undoStack along the active rewound path
+    this.undoStack = this.getActivePath()
+      .filter((n) => n.type === "checkpoint" && n.snapshots?.length)
+      .map((n) => n.snapshots!);
+    this.redoStack = [];
+
+    return {
+      ok: true,
+      headId: this.headId,
+      removedMessages,
+      restoredPrompt,
+      restoredFiles,
+      deletedFiles,
+    };
+  }
+
   getHeadId(): string | null {
     return this.headId;
   }
@@ -608,8 +730,18 @@ export class SessionStore {
       model: this.stickyModel,
       originalModel: this.originalModel,
       agent: this.stickyAgent,
+      ...(this.parentSessionId ? { parentSessionId: this.parentSessionId } : {}),
+      ...(this.isSubagent ? { isSubagent: true } : {}),
       filePath: this.filePath,
     };
+  }
+
+  getParentSessionId(): string | undefined {
+    return this.parentSessionId;
+  }
+
+  isSubagentSession(): boolean {
+    return this.isSubagent;
   }
 
   static listSessions(cwd: string, customDir?: string): SessionSummary[] {
@@ -629,7 +761,7 @@ export class SessionStore {
           version?: number;
           entries?: Record<string, CachedIndexEntry>;
         };
-        if (parsed.version === 1 && parsed.entries && typeof parsed.entries === "object") {
+        if (parsed.version === 2 && parsed.entries && typeof parsed.entries === "object") {
           cache = parsed.entries;
         }
       }
@@ -674,6 +806,8 @@ export class SessionStore {
         let stickyModel: string | undefined;
         let originalModel: string | undefined;
         let stickyAgent: string | undefined;
+        let parentSessionId: string | undefined;
+        let isSubagent = false;
         let firstAssistantModel: string | undefined;
         let lastAssistantModel: string | undefined;
 
@@ -693,6 +827,14 @@ export class SessionStore {
             }
             if (typeof node.metadata?.agent === "string") {
               stickyAgent = node.metadata.agent;
+            }
+            if (typeof node.metadata?.parentSessionId === "string") {
+              parentSessionId = node.metadata.parentSessionId;
+            }
+            if (typeof node.metadata?.isSubagent === "boolean") {
+              isSubagent = node.metadata.isSubagent;
+            } else if (parentSessionId) {
+              isSubagent = true;
             }
             createdAt = node.timestamp;
           } else if (node.type === "model_change" && typeof node.model === "string") {
@@ -729,6 +871,8 @@ export class SessionStore {
           model: effectiveModel,
           originalModel: effectiveOriginal,
           agent: stickyAgent,
+          ...(parentSessionId ? { parentSessionId } : {}),
+          ...(isSubagent ? { isSubagent: true } : {}),
           filePath: file,
         };
         summaries.push(summary);
@@ -743,7 +887,7 @@ export class SessionStore {
       try {
         fs.writeFileSync(
           indexPath,
-          JSON.stringify({ version: 1, entries: cache }),
+          JSON.stringify({ version: 2, entries: cache }),
           { encoding: "utf8", mode: 0o600 }
         );
       } catch {
@@ -754,6 +898,37 @@ export class SessionStore {
     return summaries.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
+  static readSessionMessages(
+    cwd: string,
+    sessionId: string,
+    customDir?: string
+  ): {
+    sessionId: string;
+    title: string;
+    agent?: string;
+    model?: string;
+    parentSessionId?: string;
+    isSubagent: boolean;
+    messages: Message[];
+  } | null {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) {
+      throw new Error(`Invalid session ID "${sessionId}"`);
+    }
+    const dir = customDir || path.join(getDataDir(), "sessions", projectHash(path.resolve(cwd)));
+    const filePath = path.join(dir, `${sessionId}.jsonl`);
+    if (!fs.existsSync(filePath)) return null;
+    const loaded = new SessionStore(cwd, sessionId, customDir);
+    return {
+      sessionId: loaded.id,
+      title: loaded.title,
+      agent: loaded.stickyAgent,
+      model: loaded.stickyModel,
+      parentSessionId: loaded.parentSessionId,
+      isSubagent: loaded.isSubagent,
+      messages: loaded.getAllActiveMessages(),
+    };
+  }
+
   static deleteSession(cwd: string, sessionId: string, customDir?: string): boolean {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) {
       throw new Error(`Invalid session ID "${sessionId}"`);
@@ -761,6 +936,19 @@ export class SessionStore {
     const dir = customDir || path.join(getDataDir(), "sessions", projectHash(path.resolve(cwd)));
     const filePath = path.join(dir, `${sessionId}.jsonl`);
     if (!fs.existsSync(filePath)) return false;
+
+    // Also clean up any child subagent sub-sessions belonging to this parent session
+    const all = SessionStore.listSessions(cwd, customDir);
+    for (const child of all) {
+      if (child.parentSessionId === sessionId && child.id !== sessionId) {
+        try {
+          if (fs.existsSync(child.filePath)) fs.unlinkSync(child.filePath);
+        } catch {
+          // ignore child cleanup failure
+        }
+      }
+    }
+
     fs.unlinkSync(filePath);
     return true;
   }
