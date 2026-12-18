@@ -253,6 +253,48 @@ struct AnvilGlassPill<Content: View>: View {
     }
 }
 
+/// Subtle inner Liquid Glass card surface used inside Settings panels and popovers.
+struct AnvilGlassCardModifier: ViewModifier {
+    var cornerRadius: CGFloat = 12
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .background {
+                if reduceTransparency {
+                    shape.fill(Color(nsColor: .controlBackgroundColor))
+                } else {
+                    shape.fill(
+                        colorScheme == .dark
+                            ? Color.white.opacity(0.045)
+                            : Color.white.opacity(0.55)
+                    )
+                }
+            }
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: colorScheme == .dark
+                            ? [Color.white.opacity(0.14), Color.white.opacity(0.05)]
+                            : [Color.white.opacity(0.85), Color.black.opacity(0.07)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.85
+                )
+            )
+    }
+}
+
+extension View {
+    func anvilGlassCard(cornerRadius: CGFloat = 12) -> some View {
+        modifier(AnvilGlassCardModifier(cornerRadius: cornerRadius))
+    }
+}
+
 /// Interactive horizontal pane resize handle placed between floating glass segments.
 struct GlassPaneResizeHandle: View {
     let onDragChanged: (CGFloat) -> Void

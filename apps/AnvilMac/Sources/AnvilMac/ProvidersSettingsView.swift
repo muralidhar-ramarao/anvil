@@ -146,12 +146,7 @@ struct ProvidersSettingsView: View {
         VStack(spacing: 0) {
             content()
         }
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.secondary.opacity(0.14), lineWidth: 1)
-        )
+        .anvilGlassCard(cornerRadius: 12)
     }
 }
 
@@ -548,12 +543,7 @@ private struct ProviderDetailCompactView: View {
     private func compactCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         content()
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(Color.secondary.opacity(0.14), lineWidth: 1)
-            )
+            .anvilGlassCard(cornerRadius: 12)
     }
 
     private func launchSafariAuth() {

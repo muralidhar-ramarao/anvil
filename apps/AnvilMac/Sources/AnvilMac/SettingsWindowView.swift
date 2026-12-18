@@ -4,34 +4,97 @@ import UniformTypeIdentifiers
 
 struct SettingsWindowView: View {
     @ObservedObject var client: AnvilClient
+    @State private var hoveredTab: SettingsTab? = nil
 
     var body: some View {
-        NavigationSplitView {
-            List(SettingsTab.allCases, selection: $client.selectedSettingsTab) { tab in
-                Label(tab.label, systemImage: tab.icon)
-                    .padding(.vertical, 3)
-                    .tag(tab)
-            }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 170, ideal: 195, max: 230)
-        } detail: {
-            Group {
-                switch client.selectedSettingsTab {
-                case .providers:
-                    ProvidersSettingsView(client: client)
-                case .models:
-                    ModelsSettingsView(client: client)
-                case .mcp:
-                    McpSheetView(client: client, startInEditor: false, isEmbedded: true)
-                case .plugins:
-                    PluginsSettingsView(client: client)
-                case .skills:
-                    SkillsSettingsView(client: client)
+        ZStack {
+            AnvilWindowBackdrop()
+
+            HStack(spacing: AnvilLayoutMetrics.segmentGap) {
+                // Left Liquid Glass navigation segment
+                AnvilGlassSegment {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "hammer.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color.accentColor)
+                            Text("Settings")
+                                .font(AnvilFont.sessionHeaderTitle)
+                                .foregroundStyle(Color(nsColor: .labelColor))
+                            Spacer()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+
+                        Divider().opacity(0.45)
+
+                        ScrollView {
+                            VStack(spacing: 3) {
+                                ForEach(SettingsTab.allCases) { tab in
+                                    let isSelected = client.selectedSettingsTab == tab
+                                    let isHovered = hoveredTab == tab
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.14)) {
+                                            client.selectedSettingsTab = tab
+                                        }
+                                    } label: {
+                                        HStack(spacing: 9) {
+                                            Image(systemName: tab.icon)
+                                                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                                                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                                                .frame(width: 18)
+                                            Text(tab.label)
+                                                .font(AnvilFont.bodyUI)
+                                                .fontWeight(isSelected ? .semibold : .regular)
+                                                .foregroundStyle(isSelected ? Color(nsColor: .labelColor) : Color.secondary)
+                                            Spacer()
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(
+                                                    isSelected
+                                                        ? Color.accentColor.opacity(0.15)
+                                                        : (isHovered ? Color.primary.opacity(0.05) : Color.clear)
+                                                )
+                                        )
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .onHover { hovering in
+                                        hoveredTab = hovering ? tab : (hoveredTab == tab ? nil : hoveredTab)
+                                    }
+                                }
+                            }
+                            .padding(8)
+                        }
+                    }
+                }
+                .frame(width: 196)
+
+                // Right Liquid Glass detail segment
+                AnvilGlassSegment(elevated: true) {
+                    Group {
+                        switch client.selectedSettingsTab {
+                        case .providers:
+                            ProvidersSettingsView(client: client)
+                        case .models:
+                            ModelsSettingsView(client: client)
+                        case .mcp:
+                            McpSheetView(client: client, startInEditor: false, isEmbedded: true)
+                        case .plugins:
+                            PluginsSettingsView(client: client)
+                        case .skills:
+                            SkillsSettingsView(client: client)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(AnvilLayoutMetrics.outerPadding)
         }
-        .frame(minWidth: 860, minHeight: 580)
+        .frame(minWidth: 880, minHeight: 590)
         .onAppear {
             if client.isConnected {
                 client.refreshProviders()
@@ -118,12 +181,7 @@ private struct ModelsSettingsView: View {
                     )
                 }
                 .padding(14)
-                .background(Color(nsColor: .controlBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
-                )
+                .anvilGlassCard(cornerRadius: 12)
 
                 // Fallback chain
                 VStack(alignment: .leading, spacing: 10) {
@@ -189,12 +247,7 @@ private struct ModelsSettingsView: View {
                     .padding(.top, 4)
                 }
                 .padding(14)
-                .background(Color(nsColor: .controlBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
-                )
+                .anvilGlassCard(cornerRadius: 12)
 
                 // Register custom model on any provider
                 VStack(alignment: .leading, spacing: 10) {
@@ -233,12 +286,7 @@ private struct ModelsSettingsView: View {
                     }
                 }
                 .padding(14)
-                .background(Color(nsColor: .controlBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
-                )
+                .anvilGlassCard(cornerRadius: 12)
             }
             .padding(20)
         }
@@ -556,12 +604,7 @@ private struct PluginsSettingsView: View {
             }
         }
         .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
-        )
+        .anvilGlassCard(cornerRadius: 10)
     }
 
     private func pluginBadges(_ p: PluginInfo) -> [String] {
@@ -823,12 +866,7 @@ private struct SkillsSettingsView: View {
             }
         }
         .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
-        )
+        .anvilGlassCard(cornerRadius: 10)
     }
 
     private func importSkillFromFile() {
