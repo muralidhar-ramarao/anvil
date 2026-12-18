@@ -340,6 +340,7 @@ export class AnthropicProvider implements ModelProvider {
         maxOutputTokens: 16_384,
         supportsTools: true,
         supportsThinking: m.id.includes("3-7") || m.id.includes("4-"),
+        pricingTier: "paid" as const,
       }));
     } catch {
       return [];

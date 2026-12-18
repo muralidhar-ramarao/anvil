@@ -174,10 +174,12 @@ private struct ProviderDetailCompactView: View {
     @State private var statusBanner: String? = nil
     @State private var statusIsError: Bool = false
 
+    private var providerDiscoveredModels: [DiscoveredModel] {
+        client.discoveredModels.filter { $0.provider == provider.providerId }
+    }
+
     private var providerModels: [String] {
-        var list = client.discoveredModels
-            .filter { $0.provider == provider.providerId }
-            .map { $0.modelId }
+        var list = providerDiscoveredModels.map { $0.modelId }
         if let def = provider.defaultModel, !def.isEmpty, !list.contains(def) {
             list.insert(def, at: 0)
         }
@@ -285,6 +287,13 @@ private struct ProviderDetailCompactView: View {
                                         Button("Test Connection") { runTest() }
                                         Button("Open in Safari") { launchSafariAuth() }
                                         Button("Enter API Key…") { showKeySheet = true }
+                                        if let urlStr = provider.consoleUrl, let url = URL(string: urlStr) {
+                                            Button {
+                                                NSWorkspace.shared.open(url)
+                                            } label: {
+                                                Label("Get / Upgrade Paid API Key…", systemImage: "key.fill")
+                                            }
+                                        }
                                         if provider.authMethod != "env" {
                                             Divider()
                                             Button("Sign Out", role: .destructive) { runLogout() }
@@ -299,7 +308,37 @@ private struct ProviderDetailCompactView: View {
                                     .menuStyle(.borderlessButton)
                                     .menuIndicator(.hidden)
                                     .fixedSize()
+
+                                    if let urlStr = provider.consoleUrl, let url = URL(string: urlStr) {
+                                        let hasLockedModels = providerDiscoveredModels.contains(where: \.tierLocked)
+                                        Button {
+                                            NSWorkspace.shared.open(url)
+                                        } label: {
+                                            Image(systemName: "key.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(hasLockedModels ? Color.orange : Color.secondary)
+                                                .padding(6)
+                                                .background(hasLockedModels ? Color.orange.opacity(0.14) : Color.secondary.opacity(0.08))
+                                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("Get or Upgrade Paid API Key for \(provider.name)")
+                                    }
                                 } else {
+                                    if let urlStr = provider.consoleUrl, let url = URL(string: urlStr) {
+                                        Button {
+                                            NSWorkspace.shared.open(url)
+                                        } label: {
+                                            Image(systemName: "key.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(Color.secondary)
+                                                .padding(6)
+                                                .background(Color.secondary.opacity(0.08))
+                                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("Get Paid API Key for \(provider.name)")
+                                    }
                                     Button("API Key…") {
                                         showKeySheet = true
                                     }
@@ -468,6 +507,77 @@ private struct ProviderDetailCompactView: View {
                     .padding(.vertical, 10)
                 }
 
+                // Card 3b: Models & Tier Availability for this registered API key
+                if !providerDiscoveredModels.isEmpty {
+                    compactCard {
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack {
+                                Text("Models for this Key")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.secondary)
+                                Spacer()
+                                Text("\(providerDiscoveredModels.count) available")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.secondary)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+
+                            Divider()
+
+                            ScrollView {
+                                LazyVStack(spacing: 0) {
+                                    ForEach(Array(providerDiscoveredModels.prefix(40).enumerated()), id: \.element.id) { idx, model in
+                                        HStack(spacing: 8) {
+                                            Text(model.name)
+                                                .font(.callout)
+                                                .foregroundStyle(model.tierLocked ? Color.secondary : Color(nsColor: .labelColor))
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                            Spacer()
+                                            if model.tierLocked {
+                                                HStack(spacing: 4) {
+                                                    Image(systemName: "lock.fill")
+                                                        .font(.caption2)
+                                                        .foregroundStyle(Color.orange)
+                                                    Text("Paid Tier")
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundStyle(Color.orange)
+                                                }
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.orange.opacity(0.14))
+                                                .clipShape(Capsule())
+                                                .help(model.tierLockReason ?? "Requires Paid Tier API key")
+                                            } else if let badge = model.tierBadgeText {
+                                                let isPaid = model.isPaidBadge
+                                                Text(badge)
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(isPaid ? Color.orange : Color.green)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(isPaid ? Color.orange.opacity(0.14) : Color.green.opacity(0.14))
+                                                    .clipShape(Capsule())
+                                            } else {
+                                                Text("Available")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(Color.secondary)
+                                            }
+                                        }
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 7)
+
+                                        if idx < min(providerDiscoveredModels.count, 40) - 1 {
+                                            Divider().padding(.leading, 14)
+                                        }
+                                    }
+                                }
+                            }
+                            .frame(maxHeight: 200)
+                        }
+                    }
+                }
+
                 HStack(spacing: 6) {
                     Image(systemName: client.authStorageEncrypted ? "lock.shield.fill" : "lock.doc")
                         .font(.caption2)
@@ -509,11 +619,13 @@ private struct ProviderDetailCompactView: View {
                     }
                 HStack {
                     if let urlStr = provider.consoleUrl, let url = URL(string: urlStr) {
-                        Button("Get Key in Safari") {
+                        Button {
                             NSWorkspace.shared.open(url)
+                        } label: {
+                            Label("Get Paid API Key in Safari", systemImage: "key.fill")
+                                .font(.caption)
                         }
                         .buttonStyle(.borderless)
-                        .font(.caption)
                     }
                     Spacer()
                     Button("Cancel") { showKeySheet = false }

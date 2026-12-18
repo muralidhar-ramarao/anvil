@@ -182,6 +182,10 @@ struct DiscoveredModelDTO: Decodable {
     let name: String?
     let contextWindow: Int?
     let supportsThinking: Bool?
+    let pricingTier: String?
+    let tierLocked: Bool?
+    let tierLockReason: String?
+    let upgradeUrl: String?
 
     func toDomain() -> DiscoveredModel {
         DiscoveredModel(
@@ -189,7 +193,11 @@ struct DiscoveredModelDTO: Decodable {
             modelId: id,
             name: name ?? id,
             contextWindow: contextWindow ?? 128_000,
-            supportsThinking: supportsThinking ?? false
+            supportsThinking: supportsThinking ?? false,
+            pricingTier: pricingTier,
+            tierLocked: tierLocked ?? false,
+            tierLockReason: tierLockReason,
+            upgradeUrl: upgradeUrl
         )
     }
 }
