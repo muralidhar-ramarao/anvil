@@ -353,6 +353,7 @@ struct ContentView: View {
                     .padding(.top, 2)
                 }
             }
+            .ignoresSafeArea(.container, edges: .top)
 
             // Floating Exact-Center Unified Search Popover (⌘K)
             if isSearchActive {
@@ -375,6 +376,7 @@ struct ContentView: View {
                     }
                 )
                 .padding(.top, AnvilLayoutMetrics.topBarHeight + 2)
+                .ignoresSafeArea(.container, edges: .top)
                 .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
                 .zIndex(20)
             }

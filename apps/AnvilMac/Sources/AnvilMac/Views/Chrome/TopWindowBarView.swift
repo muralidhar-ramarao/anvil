@@ -6,10 +6,26 @@ import SwiftUI
 private struct WindowDragHandleView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = WindowDragNSView()
+        DispatchQueue.main.async {
+            configure(window: view.window)
+        }
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            configure(window: nsView.window)
+        }
+    }
+
+    private func configure(window: NSWindow?) {
+        guard let window else { return }
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
+        window.styleMask.insert(.fullSizeContentView)
+        window.isMovableByWindowBackground = false
+    }
 
     private final class WindowDragNSView: NSView {
         override var mouseDownCanMoveWindow: Bool { true }

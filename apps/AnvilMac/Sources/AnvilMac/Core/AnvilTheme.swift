@@ -36,7 +36,7 @@ enum AnvilLayoutMetrics {
     static let panelCornerRadius: CGFloat = 14
     static let outerPadding: CGFloat = 10
     static let segmentGap: CGFloat = 8
-    static let topBarHeight: CGFloat = 46
+    static let topBarHeight: CGFloat = 40
 
     static let minLeftWidth: CGFloat = 310
     static let maxLeftWidth: CGFloat = 540
