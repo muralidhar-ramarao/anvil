@@ -13,11 +13,12 @@ struct AnvilMacApp: App {
     var body: some Scene {
         WindowGroup("Anvil") {
             ContentView(client: client)
-                .frame(minWidth: 1120, minHeight: 660)
+                .frame(minWidth: 1120, minHeight: 680)
                 .onDisappear {
                     client.disconnect()
                 }
         }
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Session") {
@@ -37,6 +38,16 @@ struct AnvilMacApp: App {
             }
 
             CommandMenu("View") {
+                Button("Toggle Projects & Sessions Sidebar") {
+                    NotificationCenter.default.post(name: .anvilToggleLeftGlass, object: nil)
+                }
+                .keyboardShortcut("b", modifiers: .command)
+
+                Button("Search Sessions…") {
+                    NotificationCenter.default.post(name: .anvilFocusTopSearch, object: nil)
+                }
+                .keyboardShortcut("k", modifiers: .command)
+
                 Button(client.rightPanelVisible ? "Hide Right Panel" : "Show Right Panel") {
                     client.toggleRightPanel()
                 }
@@ -64,7 +75,7 @@ struct AnvilMacApp: App {
                 Button("Clear Screen") {
                     client.clearScreen()
                 }
-                .keyboardShortcut("k", modifiers: .command)
+                .keyboardShortcut("k", modifiers: [.command, .option])
 
                 Button("Compact Context") {
                     client.sendUserInput("/compact")

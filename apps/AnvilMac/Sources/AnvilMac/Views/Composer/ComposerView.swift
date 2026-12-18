@@ -148,7 +148,7 @@ struct ComposerView: View {
                         Text(client.isBusy
                              ? "Type a follow-up to queue… (↩ to queue, ⌥↩ for newline)"
                              : "Ask Anvil anything… (↩ to send, ⌥↩ for newline, / for commands, @file or drop files)")
-                            .font(.body)
+                            .font(AnvilFont.prose)
                             .foregroundStyle(Color.secondary.opacity(0.6))
                             .padding(.horizontal, 11)
                             .padding(.vertical, 9)
@@ -533,11 +533,11 @@ struct ComposerView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
             }
-            .background(Color(nsColor: .textBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .background(Color(nsColor: .textBackgroundColor).opacity(0.62))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.28), lineWidth: isDropTargeted ? 2 : 1)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(isDropTargeted ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: isDropTargeted ? 2 : 0.9)
             )
             .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
                 for provider in providers {
@@ -659,7 +659,7 @@ private struct ComposerTextView: NSViewRepresentable {
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
         textView.drawsBackground = false
-        textView.font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        textView.font = AnvilFont.composerNSFont
         textView.textColor = NSColor.labelColor
         textView.insertionPointColor = NSColor.labelColor
         textView.textContainerInset = NSSize(width: 2, height: 5)

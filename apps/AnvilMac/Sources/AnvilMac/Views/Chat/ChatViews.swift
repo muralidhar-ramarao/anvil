@@ -394,6 +394,8 @@ private struct MarkdownContentView: View {
                 switch segment {
                 case .prose(let prose):
                     Text(MarkdownRenderCache.rendered(prose))
+                        .font(AnvilFont.prose)
+                        .lineSpacing(AnvilFont.proseLineSpacing)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 case .codeBlock(let lang, let code):
@@ -591,13 +593,19 @@ struct EntryRowView: View {
                 }
                 if !entry.text.isEmpty {
                     Text(entry.text)
+                        .font(AnvilFont.prose)
+                        .lineSpacing(AnvilFont.proseLineSpacing)
                         .textSelection(.enabled)
                 }
             }
-            .padding(10)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.blue.opacity(0.06))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .background(Color.accentColor.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(Color.accentColor.opacity(0.16), lineWidth: 0.75)
+            )
             .onHover { hovering in isHovered = hovering }
 
         case .assistant(let model, let thinking):
@@ -624,10 +632,14 @@ struct EntryRowView: View {
                     MarkdownContentView(text: entry.text)
                 }
             }
-            .padding(10)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .background(Color.primary.opacity(0.035))
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(Color.primary.opacity(0.07), lineWidth: 0.75)
+            )
             .onHover { hovering in isHovered = hovering }
 
         case .tool(let tool):
@@ -638,9 +650,10 @@ struct EntryRowView: View {
                 Image(systemName: level == "error" ? "xmark.circle.fill" : (level == "warn" ? "exclamationmark.triangle.fill" : "info.circle"))
                     .foregroundStyle(level == "error" ? Color.red : (level == "warn" ? Color.orange : Color.secondary))
                 Text(entry.text)
-                    .font(.caption.monospaced())
+                    .font(AnvilFont.secondaryUI)
+                    .lineSpacing(2)
                     .textSelection(.enabled)
-                    .foregroundStyle(level == "error" ? Color.red : Color.primary)
+                    .foregroundStyle(level == "error" ? Color.red : Color(nsColor: .labelColor))
                 Spacer(minLength: 6)
                 HStack(spacing: 6) {
                     hoverTimestampLabel
@@ -654,10 +667,10 @@ struct EntryRowView: View {
                     }
                 }
             }
-            .padding(8)
+            .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.secondary.opacity(0.08))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             .onHover { hovering in isHovered = hovering }
         }
     }
@@ -736,7 +749,8 @@ struct CollapsibleThinkingBox: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
                             Text(thinking)
-                                .font(.caption2.monospaced())
+                                .font(AnvilFont.secondaryUI)
+                                .lineSpacing(3)
                                 .foregroundStyle(Color.secondary)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -837,14 +851,14 @@ struct ActivityGroupCardView: View {
                         .font(.caption2)
                         .foregroundStyle(Color.secondary)
                     Text(summaryTitle)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(Color.primary.opacity(0.9))
+                        .font(AnvilFont.secondaryUIMedium)
+                        .foregroundStyle(Color(nsColor: .labelColor).opacity(0.9))
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 6)
                     if totalDurationMs > 0 {
                         Text(TurnLatencyStats.formatMs(totalDurationMs))
-                            .font(.caption2.monospaced())
+                            .font(AnvilFont.tabularCaption)
                             .foregroundStyle(Color.secondary)
                     }
                     Text(isExpanded ? "Hide" : "Details")
@@ -1069,9 +1083,10 @@ struct LiveStreamView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
+                WorkingHourglassView(size: 16, sandColor: Color.accentColor, frameColor: Color.secondary)
                 Text(statusLabel)
-                    .font(.caption).bold().foregroundStyle(.cyan)
+                    .font(AnvilFont.secondaryUIMedium)
+                    .foregroundStyle(Color.accentColor)
                 Spacer()
                 TimelineView(.periodic(from: .now, by: 0.25)) { context in
                     let liveMs = streamState.turnStartedAt.map {
@@ -1089,7 +1104,7 @@ struct LiveStreamView: View {
                         Text(TurnLatencyStats.formatMs(max(liveMs, streamState.elapsedMs)))
                             .foregroundStyle(Color.secondary)
                     }
-                    .font(.caption2.monospaced())
+                    .font(AnvilFont.tabularCaption)
                 }
             }
             if showThinking, !streamState.thinking.isEmpty {
@@ -1103,6 +1118,8 @@ struct LiveStreamView: View {
             }
             if !streamState.text.isEmpty {
                 Text(streamState.text)
+                    .font(AnvilFont.prose)
+                    .lineSpacing(AnvilFont.proseLineSpacing)
                     .textSelection(.enabled)
             }
             if !streamState.runningTools.isEmpty {
@@ -1254,7 +1271,7 @@ struct TaskPlanCardView: View {
                 .frame(maxHeight: 148)
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color.primary.opacity(0.02))
         .onChange(of: steps.count) { oldCount, newCount in
             if oldCount == 0 && newCount > 0 {
                 isExpanded = true
@@ -1327,10 +1344,10 @@ struct StatuslineBar: View {
                 .foregroundStyle(client.nativeRustActive ? Color.green : Color.secondary)
                 .bold()
         }
-        .font(.caption.monospaced())
+        .font(AnvilFont.tabularCaption)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color.primary.opacity(0.02))
     }
 }
 

@@ -336,4 +336,37 @@ final class AnvilMacTests: XCTestCase {
         XCTAssertTrue(detailedText.contains("2026"))
         XCTAssertTrue(detailedText.contains("08"))
     }
+
+    func testWorkingHourglassPhaseDrainsThenAutoFlips() {
+        let start = WorkingHourglassPhase.evaluate(cycleProgress: 0.0)
+        XCTAssertEqual(start.sandProgress, 0.0, accuracy: 0.001)
+        XCTAssertEqual(start.rotationDegrees, 0.0, accuracy: 0.001)
+
+        let midDrain = WorkingHourglassPhase.evaluate(cycleProgress: 0.39)
+        XCTAssertEqual(midDrain.sandProgress, 0.5, accuracy: 0.02)
+        XCTAssertEqual(midDrain.rotationDegrees, 0.0, accuracy: 0.001)
+        XCTAssertEqual(midDrain.streamOpacity, 1.0, accuracy: 0.01)
+
+        let midFlip = WorkingHourglassPhase.evaluate(cycleProgress: 0.89)
+        XCTAssertEqual(midFlip.sandProgress, 1.0, accuracy: 0.001)
+        XCTAssertEqual(midFlip.rotationDegrees, 90.0, accuracy: 1.0)
+        XCTAssertEqual(midFlip.streamOpacity, 0.0, accuracy: 0.001)
+
+        let endFlip = WorkingHourglassPhase.evaluate(cycleProgress: 0.999)
+        XCTAssertGreaterThan(endFlip.rotationDegrees, 175.0)
+    }
+
+    func testAnvilLayoutMetricsClampsThreeSegmentWidths() {
+        let clampedLeft = AnvilLayoutMetrics.clampLeftWidth(900, windowWidth: 1200, rightWidth: 340)
+        XCTAssertLessThanOrEqual(clampedLeft, 1200 - 340 - AnvilLayoutMetrics.minCenterWidth)
+        XCTAssertGreaterThanOrEqual(clampedLeft, AnvilLayoutMetrics.minLeftWidth)
+
+        let clampedProjects = AnvilLayoutMetrics.clampProjectsSubWidth(400, totalLeftWidth: 340)
+        XCTAssertLessThanOrEqual(clampedProjects, 340 - 165)
+        XCTAssertGreaterThanOrEqual(clampedProjects, AnvilLayoutMetrics.minProjectsSubWidth)
+
+        let clampedRight = AnvilLayoutMetrics.clampRightWidth(800, windowWidth: 1200, leftWidth: 390)
+        XCTAssertLessThanOrEqual(clampedRight, 1200 - 390 - AnvilLayoutMetrics.minCenterWidth)
+        XCTAssertGreaterThanOrEqual(clampedRight, AnvilLayoutMetrics.minRightWidth)
+    }
 }

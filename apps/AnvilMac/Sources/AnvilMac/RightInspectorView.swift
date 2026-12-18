@@ -12,68 +12,97 @@ struct WorkspaceFileNode: Identifiable, Hashable {
 
 struct RightInspectorView: View {
     @ObservedObject var client: AnvilClient
+    var showTabBar: Bool = true
     let onOpenSettings: (SettingsTab) -> Void
     @State private var hoveredTab: RightPanelTab? = nil
 
     var body: some View {
         VStack(spacing: 0) {
-            // Top icon-only tab header + collapse button
-            HStack(spacing: 8) {
-                HStack(spacing: 2) {
-                    ForEach(RightPanelTab.allCases) { tab in
-                        let isSelected = client.rightPanelTab == tab
-                        let isHovered = hoveredTab == tab
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.14)) {
-                                client.rightPanelTab = tab
+            if showTabBar {
+                // Top icon-only tab header + collapse button
+                HStack(spacing: 8) {
+                    HStack(spacing: 2) {
+                        ForEach(RightPanelTab.allCases) { tab in
+                            let isSelected = client.rightPanelTab == tab
+                            let isHovered = hoveredTab == tab
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.14)) {
+                                    client.rightPanelTab = tab
+                                }
+                            } label: {
+                                Image(systemName: tab.icon)
+                                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                                    .foregroundStyle(isSelected ? Color(nsColor: .labelColor) : Color.secondary)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 24)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .fill(
+                                                isSelected
+                                                    ? Color(nsColor: .controlBackgroundColor)
+                                                    : (isHovered ? Color.primary.opacity(0.05) : Color.clear)
+                                            )
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .stroke(isSelected ? Color.secondary.opacity(0.22) : Color.clear, lineWidth: 0.5)
+                                    )
+                                    .contentShape(Rectangle())
                             }
-                        } label: {
-                            Image(systemName: tab.icon)
-                                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? Color(nsColor: .labelColor) : Color.secondary)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 24)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .fill(
-                                            isSelected
-                                                ? Color(nsColor: .controlBackgroundColor)
-                                                : (isHovered ? Color.primary.opacity(0.05) : Color.clear)
-                                        )
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .stroke(isSelected ? Color.secondary.opacity(0.22) : Color.clear, lineWidth: 0.5)
-                                )
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(tab.label)
-                        .help("\(tab.label) (\(tab.shortcutHint))")
-                        .onHover { hovering in
-                            hoveredTab = hovering ? tab : (hoveredTab == tab ? nil : hoveredTab)
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(tab.label)
+                            .help("\(tab.label) (\(tab.shortcutHint))")
+                            .onHover { hovering in
+                                hoveredTab = hovering ? tab : (hoveredTab == tab ? nil : hoveredTab)
+                            }
                         }
                     }
-                }
-                .padding(2)
-                .background(Color.primary.opacity(0.06))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .padding(2)
+                    .background(Color.primary.opacity(0.06))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
 
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        client.rightPanelVisible = false
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            client.rightPanelVisible = false
+                        }
+                    } label: {
+                        Image(systemName: "sidebar.trailing")
+                            .font(.callout)
                     }
-                } label: {
-                    Image(systemName: "sidebar.trailing")
-                        .font(.callout)
+                    .buttonStyle(.borderless)
+                    .help("Hide Right Panel (⌥⌘I)")
                 }
-                .buttonStyle(.borderless)
-                .help("Hide Right Panel (⌥⌘I)")
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+            } else {
+                // Compact Liquid Glass header when Files/MCP/Browser tabs live in the top-right window bar
+                HStack(spacing: 7) {
+                    Image(systemName: client.rightPanelTab.icon)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text(client.rightPanelTab.label)
+                        .font(AnvilFont.panelTitle)
+                        .foregroundStyle(Color(nsColor: .labelColor))
+                    Spacer()
+                    Button {
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                            client.rightPanelVisible = false
+                        }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.secondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Hide Right Panel (⌥⌘I)")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
 
-            Divider()
+            Divider().opacity(0.45)
 
             switch client.rightPanelTab {
             case .files:
@@ -86,7 +115,7 @@ struct RightInspectorView: View {
                 EmbeddedBrowserView(client: client, browser: client.browserController)
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color.clear)
     }
 }
 
