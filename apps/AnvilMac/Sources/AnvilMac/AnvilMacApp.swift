@@ -43,10 +43,15 @@ struct AnvilMacApp: App {
                 }
                 .keyboardShortcut("b", modifiers: .command)
 
-                Button("Search Sessions…") {
+                Button("Search Sessions, Files & Commands…") {
                     NotificationCenter.default.post(name: .anvilFocusTopSearch, object: nil)
                 }
                 .keyboardShortcut("k", modifiers: .command)
+
+                Button("Toggle Integrated Terminal") {
+                    NotificationCenter.default.post(name: .anvilToggleTerminal, object: nil)
+                }
+                .keyboardShortcut("`", modifiers: .control)
 
                 Button(client.rightPanelVisible ? "Hide Right Panel" : "Show Right Panel") {
                     client.toggleRightPanel()

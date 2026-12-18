@@ -49,6 +49,9 @@ enum TranscriptBlockBuilder {
 struct TranscriptScrollView: View {
     @ObservedObject var client: AnvilClient
     let showThinking: Bool
+    var scrollTargetEntryId: String? = nil
+    var highlightedEntryId: String? = nil
+    var onScrollTargetHandled: (() -> Void)? = nil
 
     var body: some View {
         let blocks = TranscriptBlockBuilder.build(from: client.entries)
@@ -76,6 +79,14 @@ struct TranscriptScrollView: View {
                                         restoreFiles: restoreFiles
                                     )
                                 }
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .stroke(
+                                        highlightedEntryId == entry.id ? Color.accentColor : Color.clear,
+                                        lineWidth: 2
+                                    )
+                                    .animation(.easeInOut(duration: 0.25), value: highlightedEntryId)
                             )
                             .id(block.id)
                         case .toolGroup(_, let tools):
@@ -119,6 +130,13 @@ struct TranscriptScrollView: View {
                         proxy.scrollTo("inline-permission", anchor: .bottom)
                     }
                 }
+            }
+            .onChange(of: scrollTargetEntryId) { _, targetId in
+                guard let targetId, !targetId.isEmpty else { return }
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    proxy.scrollTo(targetId, anchor: .center)
+                }
+                onScrollTargetHandled?()
             }
         }
     }

@@ -23,10 +23,14 @@ private struct WindowDragHandleView: NSViewRepresentable {
 struct TopWindowBarView: View {
     @ObservedObject var client: AnvilClient
     @Binding var leftPanelVisible: Bool
+    @Binding var showTerminal: Bool
     @Binding var showThinking: Bool
     @Binding var searchQuery: String
     @FocusState.Binding var isSearchFocused: Bool
     @Binding var showContextPopover: Bool
+    let onSearchMoveSelection: (Int) -> Void
+    let onSearchSubmit: () -> Void
+    let onSearchDismiss: () -> Void
     let onOpenSettings: () -> Void
 
     @State private var hoveredInspectorTab: RightPanelTab? = nil
@@ -115,10 +119,25 @@ struct TopWindowBarView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(isSearchFocused ? Color.accentColor : Color.secondary)
 
-                TextField("Search sessions…", text: $searchQuery)
+                TextField("Search sessions, chat, files, commands…", text: $searchQuery)
                     .textFieldStyle(.plain)
                     .font(AnvilFont.bodyUI)
                     .focused($isSearchFocused)
+                    .onSubmit {
+                        onSearchSubmit()
+                    }
+                    .onKeyPress(.downArrow) {
+                        onSearchMoveSelection(1)
+                        return .handled
+                    }
+                    .onKeyPress(.upArrow) {
+                        onSearchMoveSelection(-1)
+                        return .handled
+                    }
+                    .onKeyPress(.escape) {
+                        onSearchDismiss()
+                        return .handled
+                    }
 
                 if !searchQuery.isEmpty {
                     Button {
@@ -142,9 +161,9 @@ struct TopWindowBarView: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 28)
-            .frame(minWidth: 240, idealWidth: 320, maxWidth: 360)
+            .frame(minWidth: 260, idealWidth: 340, maxWidth: 400)
         }
-        .help("Search sessions (⌘K)")
+        .help("Search sessions, chat messages, workspace files & commands (⌘K)")
     }
 
     // MARK: - Top-Right Inspector Tabs & Overflow Menu
@@ -203,6 +222,23 @@ struct TopWindowBarView: View {
                 }
                 .padding(.horizontal, 3)
                 .padding(.vertical, 2)
+            }
+
+            // Bottom Split Terminal toggle pill (⌃`)
+            AnvilGlassPill(interactive: true, highlighted: showTerminal) {
+                Button {
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                        showTerminal.toggle()
+                    }
+                } label: {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 12, weight: showTerminal ? .semibold : .regular))
+                        .foregroundStyle(showTerminal ? Color.accentColor : Color.secondary)
+                        .frame(width: 28, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(showTerminal ? "Hide Integrated Terminal (⌃`)" : "Show Integrated Terminal (⌃`)")
             }
 
             // Compact Context Gauge pill

@@ -52,6 +52,10 @@ enum AnvilLayoutMetrics {
     static let maxRightWidth: CGFloat = 560
     static let defaultRightWidth: CGFloat = 340
 
+    static let minChatHeight: CGFloat = 220
+    static let minTerminalHeight: CGFloat = 140
+    static let defaultTerminalRatio: CGFloat = 0.34
+
     static func clampLeftWidth(_ proposed: CGFloat, windowWidth: CGFloat, rightWidth: CGFloat) -> CGFloat {
         let maxAvailable = max(minLeftWidth, windowWidth - rightWidth - minCenterWidth - (outerPadding * 2) - (segmentGap * 2))
         let upper = min(maxLeftWidth, maxAvailable)
@@ -68,6 +72,11 @@ enum AnvilLayoutMetrics {
         let maxAvailable = max(minRightWidth, windowWidth - leftWidth - minCenterWidth - (outerPadding * 2) - (segmentGap * 2))
         let upper = min(maxRightWidth, maxAvailable)
         return min(max(proposed, minRightWidth), upper)
+    }
+
+    static func clampTerminalHeight(_ proposed: CGFloat, totalCenterHeight: CGFloat) -> CGFloat {
+        let maxAvailable = max(minTerminalHeight, totalCenterHeight - minChatHeight)
+        return min(max(proposed, minTerminalHeight), maxAvailable)
     }
 }
 
@@ -296,6 +305,65 @@ struct GlassPaneResizeHandle: View {
         .onTapGesture(count: 2) {
             onDoubleClick?()
         }
+    }
+}
+
+/// Interactive horizontal split divider placed between Chat (top) and Terminal (bottom) inside Glass Center.
+struct GlassHorizontalSplitHandle: View {
+    let onDragChanged: (CGFloat) -> Void
+    let onDragEnded: () -> Void
+    var onDoubleClick: (() -> Void)? = nil
+
+    @State private var isHovering: Bool = false
+    @State private var isDragging: Bool = false
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(Color.primary.opacity(isDragging ? 0.14 : (isHovering ? 0.10 : 0.06)))
+                .frame(height: 1)
+
+            Capsule()
+                .fill(
+                    isDragging
+                        ? Color.accentColor.opacity(0.85)
+                        : (isHovering ? Color.secondary.opacity(0.55) : Color.secondary.opacity(0.24))
+                )
+                .frame(width: isDragging ? 48 : 34, height: 3)
+                .animation(.easeInOut(duration: 0.14), value: isHovering)
+                .animation(.easeInOut(duration: 0.14), value: isDragging)
+        }
+        .frame(height: 9)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovering = hovering
+            if hovering {
+                NSCursor.resizeUpDown.push()
+            } else if !isDragging {
+                NSCursor.pop()
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if !isDragging {
+                        isDragging = true
+                    }
+                    onDragChanged(value.translation.height)
+                }
+                .onEnded { _ in
+                    isDragging = false
+                    if !isHovering {
+                        NSCursor.pop()
+                    }
+                    onDragEnded()
+                }
+        )
+        .onTapGesture(count: 2) {
+            onDoubleClick?()
+        }
+        .help("Drag to resize terminal • Double-click to reset split")
     }
 }
 

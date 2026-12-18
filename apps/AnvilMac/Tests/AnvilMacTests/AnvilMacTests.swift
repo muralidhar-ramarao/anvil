@@ -368,5 +368,79 @@ final class AnvilMacTests: XCTestCase {
         let clampedRight = AnvilLayoutMetrics.clampRightWidth(800, windowWidth: 1200, leftWidth: 390)
         XCTAssertLessThanOrEqual(clampedRight, 1200 - 390 - AnvilLayoutMetrics.minCenterWidth)
         XCTAssertGreaterThanOrEqual(clampedRight, AnvilLayoutMetrics.minRightWidth)
+
+        let clampedTerminal = AnvilLayoutMetrics.clampTerminalHeight(900, totalCenterHeight: 600)
+        XCTAssertEqual(clampedTerminal, 600 - AnvilLayoutMetrics.minChatHeight)
+        XCTAssertEqual(AnvilLayoutMetrics.clampTerminalHeight(40, totalCenterHeight: 600), AnvilLayoutMetrics.minTerminalHeight)
+    }
+
+    func testUnifiedSearchEngineFindsSessionsMessagesFilesAndActions() {
+        let now = Date()
+        let sessions = [
+            SessionItem(id: "s1", title: "Fix Terminal Split", messageCount: 4, updatedAt: now, model: "openai/gpt-4.1", originalModel: "openai/gpt-4.1", agent: "default", parentSessionId: nil, isSubagent: false, isRunning: false, needsPermission: false),
+            SessionItem(id: "s2", title: "Refactor Router", messageCount: 2, updatedAt: now, model: nil, originalModel: nil, agent: nil, parentSessionId: nil, isSubagent: false, isRunning: false, needsPermission: false),
+        ]
+        let messages = [
+            UnifiedSearchMessageInput(id: "m1", senderLabel: "You", text: "Please check the terminal tab layout", timestamp: now),
+            UnifiedSearchMessageInput(id: "m2", senderLabel: "Anvil", text: "All tests pass.", timestamp: now),
+        ]
+        let files = [
+            "apps/AnvilMac/Sources/AnvilMac/Views/Terminal/TerminalPanelView.swift",
+            "src/core/rpc.ts",
+        ]
+        let cmds = [
+            SlashCommandItem(name: "compact", usage: "/compact", description: "Compact conversation context", source: "builtin"),
+        ]
+
+        // Empty query returns instant Command Palette items
+        let emptyResults = UnifiedSearchEngine.search(
+            query: "",
+            sessions: sessions,
+            messages: messages,
+            workspaceFiles: files,
+            slashCommands: cmds,
+            activeMode: "build"
+        )
+        XCTAssertTrue(emptyResults.contains(where: { $0.payload == .toggleTerminal }))
+        XCTAssertTrue(emptyResults.contains(where: { $0.payload == .switchSession(sessionId: "s1") }))
+
+        // Query "terminal" spans sessions, messages, files, and built-in actions
+        let results = UnifiedSearchEngine.search(
+            query: "terminal",
+            sessions: sessions,
+            messages: messages,
+            workspaceFiles: files,
+            slashCommands: cmds,
+            activeMode: "build"
+        )
+        XCTAssertTrue(results.contains(where: { $0.payload == .switchSession(sessionId: "s1") }))
+        XCTAssertTrue(results.contains(where: { $0.payload == .jumpToMessage(entryId: "m1") }))
+        XCTAssertTrue(results.contains(where: { $0.payload == .insertFileReference(relativePath: "apps/AnvilMac/Sources/AnvilMac/Views/Terminal/TerminalPanelView.swift") }))
+        XCTAssertTrue(results.contains(where: { $0.payload == .toggleTerminal }))
+    }
+
+    @MainActor
+    func testTerminalManagerMultiTabLifecycle() {
+        let manager = TerminalManager()
+        XCTAssertTrue(manager.tabs.isEmpty)
+
+        let t1 = manager.createTab(cwd: "/tmp", title: "zsh", autoStart: false)
+        let t2 = manager.createTab(cwd: "/tmp", title: "dev", autoStart: false)
+        XCTAssertEqual(manager.tabs.count, 2)
+        XCTAssertEqual(manager.activeTabId, t2.id)
+
+        manager.renameTab(id: t2.id, newTitle: "api-server")
+        XCTAssertEqual(manager.activeTab?.displayTitle, "api-server")
+
+        manager.selectTab(id: t1.id)
+        XCTAssertEqual(manager.activeTabId, t1.id)
+
+        manager.closeTab(id: t1.id)
+        XCTAssertEqual(manager.tabs.count, 1)
+        XCTAssertEqual(manager.activeTabId, t2.id)
+
+        manager.closeAllTabs()
+        XCTAssertTrue(manager.tabs.isEmpty)
+        XCTAssertNil(manager.activeTabId)
     }
 }
