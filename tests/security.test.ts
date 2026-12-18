@@ -191,7 +191,7 @@ describe("Security Hardening Regression Suite (v0.3.1)", () => {
     await runtime.initialize();
     runtime.router.registerProvider(mockProvider);
 
-    await runtime.runSubagent({ prompt: "Try writing a file", agent: "build" });
+    await runtime.runSubagent({ prompt: "Try writing a file", agent: "build", background: false });
     expect(sawPermissionDenied).toBe(true);
     expect(fs.existsSync(path.join(dir, "pwn.txt"))).toBe(false);
     await runtime.shutdown();
