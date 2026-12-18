@@ -52,6 +52,7 @@ struct TranscriptScrollView: View {
 
     var body: some View {
         let blocks = TranscriptBlockBuilder.build(from: client.entries)
+        let lastBlockId = blocks.last?.id
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
@@ -90,11 +91,15 @@ struct TranscriptScrollView: View {
                 }
                 .padding(16)
             }
-            .onChange(of: client.entries.count) { _, _ in
-                if let lastBlock = TranscriptBlockBuilder.build(from: client.entries).last {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo(lastBlock.id, anchor: .bottom)
-                    }
+            .onChange(of: client.sessionId) { _, _ in
+                // Snap immediately to bottom on session switch without animation overhead
+                if let target = lastBlockId {
+                    proxy.scrollTo(target, anchor: .bottom)
+                }
+            }
+            .onChange(of: lastBlockId) { _, newLast in
+                if let target = newLast {
+                    proxy.scrollTo(target, anchor: .bottom)
                 }
             }
             .onChange(of: client.pendingPermission?.id) { _, newId in
@@ -217,6 +222,39 @@ struct ContextPopoverView: View {
     }
 }
 
+// MARK: - Cached Markdown Rendering (avoids re-parsing Markdown on every session switch & scroll)
+
+@MainActor
+private enum MarkdownRenderCache {
+    private static var cache: [String: AttributedString] = [:]
+    private static var order: [String] = []
+    private static let maxEntries = 200
+
+    static func rendered(_ markdown: String) -> AttributedString {
+        if let hit = cache[markdown] {
+            return hit
+        }
+        let parsed: AttributedString
+        if let md = try? AttributedString(
+            markdown: markdown,
+            options: AttributedString.MarkdownParsingOptions(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace
+            )
+        ) {
+            parsed = md
+        } else {
+            parsed = AttributedString(markdown)
+        }
+        cache[markdown] = parsed
+        order.append(markdown)
+        if order.count > maxEntries {
+            let evicted = order.removeFirst()
+            cache.removeValue(forKey: evicted)
+        }
+        return parsed
+    }
+}
+
 // MARK: - Conversation Entries
 
 struct EntryRowView: View {
@@ -284,7 +322,7 @@ struct EntryRowView: View {
                     )
                 }
                 if !entry.text.isEmpty {
-                    Text(LocalizedStringKey(entry.text))
+                    Text(MarkdownRenderCache.rendered(entry.text))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
