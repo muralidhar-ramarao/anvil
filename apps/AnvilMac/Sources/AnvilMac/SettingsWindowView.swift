@@ -2,6 +2,31 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct SettingsWindowChromeConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            configure(window: view.window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            configure(window: nsView.window)
+        }
+    }
+
+    private func configure(window: NSWindow?) {
+        guard let window else { return }
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.styleMask.insert(.fullSizeContentView)
+        window.isMovableByWindowBackground = true
+        window.backgroundColor = .clear
+    }
+}
+
 struct SettingsWindowView: View {
     @ObservedObject var client: AnvilClient
     @State private var hoveredTab: SettingsTab? = nil
@@ -9,6 +34,8 @@ struct SettingsWindowView: View {
     var body: some View {
         ZStack {
             AnvilWindowBackdrop()
+            SettingsWindowChromeConfigurator()
+                .frame(width: 0, height: 0)
 
             HStack(spacing: AnvilLayoutMetrics.segmentGap) {
                 // Left Liquid Glass navigation segment
@@ -92,8 +119,11 @@ struct SettingsWindowView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .padding(AnvilLayoutMetrics.outerPadding)
+            .padding(.horizontal, AnvilLayoutMetrics.outerPadding)
+            .padding(.bottom, AnvilLayoutMetrics.outerPadding)
+            .padding(.top, 34)
         }
+        .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 880, minHeight: 590)
         .onAppear {
             if client.isConnected {
