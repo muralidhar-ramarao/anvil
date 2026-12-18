@@ -21,8 +21,11 @@ private struct SettingsWindowChromeConfigurator: NSViewRepresentable {
         guard let window else { return }
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
+        window.toolbar = nil
         window.styleMask.insert(.fullSizeContentView)
         window.isMovableByWindowBackground = true
+        window.isOpaque = false
         window.backgroundColor = .clear
     }
 }
@@ -121,9 +124,9 @@ struct SettingsWindowView: View {
             }
             .padding(.horizontal, AnvilLayoutMetrics.outerPadding)
             .padding(.bottom, AnvilLayoutMetrics.outerPadding)
-            .padding(.top, 34)
+            .padding(.top, 38)
         }
-        .ignoresSafeArea(.container, edges: .top)
+        .ignoresSafeArea()
         .frame(minWidth: 880, minHeight: 590)
         .onAppear {
             if client.isConnected {

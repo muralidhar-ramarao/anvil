@@ -317,7 +317,7 @@ final class AnvilClient: ObservableObject {
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: launch.executable)
-        proc.arguments = launch.arguments + ["rpc", "--cwd", workspacePath, "--continue"]
+        proc.arguments = launch.arguments + ["rpc", "--cwd", workspacePath]
         proc.currentDirectoryURL = URL(fileURLWithPath: workspacePath)
 
         var env = ProcessInfo.processInfo.environment

@@ -29,6 +29,7 @@ struct ContentView: View {
     // Top-center unified search state
     @State private var topSearchQuery: String = ""
     @State private var searchSelectedIndex: Int = 0
+    @State private var isSearchActive: Bool = false
     @FocusState private var isTopSearchFocused: Bool
     @State private var scrollTargetEntryId: String? = nil
     @State private var highlightedEntryId: String? = nil
@@ -77,6 +78,7 @@ struct ContentView: View {
                     showTerminal: $showTerminal,
                     showThinking: $showThinking,
                     searchQuery: $topSearchQuery,
+                    isSearchActive: $isSearchActive,
                     isSearchFocused: $isTopSearchFocused,
                     showContextPopover: $showContextPopover,
                     onSearchMoveSelection: { delta in
@@ -353,7 +355,7 @@ struct ContentView: View {
             }
 
             // Floating Exact-Center Unified Search Popover (⌘K)
-            if isTopSearchFocused {
+            if isSearchActive {
                 Color.black.opacity(0.001)
                     .ignoresSafeArea()
                     .padding(.top, AnvilLayoutMetrics.topBarHeight)
@@ -377,7 +379,7 @@ struct ContentView: View {
                 .zIndex(20)
             }
         }
-        .animation(.easeOut(duration: 0.14), value: isTopSearchFocused)
+        .animation(.easeOut(duration: 0.14), value: isSearchActive)
         .onChange(of: topSearchQuery) { _, _ in
             searchSelectedIndex = 0
         }
@@ -392,7 +394,10 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .anvilFocusTopSearch)) { _ in
             workspaceFileIndex.ensureIndexed(rootPath: client.workspacePath)
             searchSelectedIndex = 0
-            isTopSearchFocused = true
+            isSearchActive = true
+            DispatchQueue.main.async {
+                isTopSearchFocused = true
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .anvilToggleTerminal)) { _ in
             withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
@@ -434,10 +439,12 @@ struct ContentView: View {
     }
 
     private func dismissSearch() {
+        isSearchActive = false
         isTopSearchFocused = false
     }
 
     private func executeSearchItem(_ item: UnifiedSearchItem) {
+        isSearchActive = false
         isTopSearchFocused = false
         switch item.payload {
         case .switchSession(let sessionId):

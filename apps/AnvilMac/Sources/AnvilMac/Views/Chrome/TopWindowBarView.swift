@@ -26,6 +26,7 @@ struct TopWindowBarView: View {
     @Binding var showTerminal: Bool
     @Binding var showThinking: Bool
     @Binding var searchQuery: String
+    @Binding var isSearchActive: Bool
     @FocusState.Binding var isSearchFocused: Bool
     @Binding var showContextPopover: Bool
     let onSearchMoveSelection: (Int) -> Void
@@ -113,31 +114,52 @@ struct TopWindowBarView: View {
     // MARK: - Exact-Center Search Pill
 
     private var centerSearchPill: some View {
-        AnvilGlassPill(highlighted: isSearchFocused) {
+        AnvilGlassPill(interactive: !isSearchActive, highlighted: isSearchActive) {
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(isSearchFocused ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isSearchActive ? Color.accentColor : Color.secondary)
 
-                TextField("Search sessions, chat, files, commands…", text: $searchQuery)
-                    .textFieldStyle(.plain)
-                    .font(AnvilFont.bodyUI)
-                    .focused($isSearchFocused)
-                    .onSubmit {
-                        onSearchSubmit()
+                if isSearchActive {
+                    TextField("Search sessions, chat, files, commands…", text: $searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(AnvilFont.bodyUI)
+                        .focused($isSearchFocused)
+                        .onSubmit {
+                            onSearchSubmit()
+                        }
+                        .onKeyPress(.downArrow) {
+                            onSearchMoveSelection(1)
+                            return .handled
+                        }
+                        .onKeyPress(.upArrow) {
+                            onSearchMoveSelection(-1)
+                            return .handled
+                        }
+                        .onKeyPress(.escape) {
+                            onSearchDismiss()
+                            return .handled
+                        }
+                } else {
+                    Button {
+                        isSearchActive = true
+                        DispatchQueue.main.async {
+                            isSearchFocused = true
+                        }
+                    } label: {
+                        HStack {
+                            Text(searchQuery.isEmpty ? "Search sessions, chat, files, commands…" : searchQuery)
+                                .font(AnvilFont.bodyUI)
+                                .foregroundStyle(searchQuery.isEmpty ? Color.secondary.opacity(0.78) : Color(nsColor: .labelColor))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
                     }
-                    .onKeyPress(.downArrow) {
-                        onSearchMoveSelection(1)
-                        return .handled
-                    }
-                    .onKeyPress(.upArrow) {
-                        onSearchMoveSelection(-1)
-                        return .handled
-                    }
-                    .onKeyPress(.escape) {
-                        onSearchDismiss()
-                        return .handled
-                    }
+                    .buttonStyle(.plain)
+                }
 
                 if !searchQuery.isEmpty {
                     Button {
