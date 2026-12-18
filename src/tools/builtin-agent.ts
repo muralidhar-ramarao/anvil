@@ -71,15 +71,18 @@ export function createAgentTools(): ToolDefinition[] {
   const subagentTool: ToolDefinition = {
     name: "subagent",
     description:
-      "Delegate a focused subtask to an isolated subagent (defaults to the read-only `explore` agent routed to `roles.smol` when configured).",
+      "Spawn an independent background subagent worker in its own interactive child session (defaults to the full read-write `default` agent with its own isolated permissions; pass `agent: 'explore'` only for read-only lookups). Returns immediately so you do not need to wait or babysit — once all active workers finish, their summaries are automatically delivered back to you to synthesize.",
     category: "agent",
     parameters: {
       type: "object",
       properties: {
-        prompt: { type: "string", description: "Clear task description for the subagent" },
+        prompt: {
+          type: "string",
+          description: "Clear, self-contained task description and what summary to return when done",
+        },
         agent: {
           type: "string",
-          description: "Agent profile name (default: 'explore'; can also be 'plan', 'build', or custom)",
+          description: "Agent profile name (default: 'default'; can also be 'explore', 'plan', 'build', or custom)",
         },
         model: {
           type: "string",
@@ -88,15 +91,16 @@ export function createAgentTools(): ToolDefinition[] {
       },
       required: ["prompt"],
     },
-    getTarget: (input) => String(input.agent ?? "explore"),
+    getTarget: (input) => String(input.agent ?? "default"),
     async execute(input, ctx): Promise<ToolResult> {
       if (!ctx.runSubagent) {
         return { output: "Subagent execution is not available in this context.", isError: true };
       }
       const result = await ctx.runSubagent({
         prompt: String(input.prompt ?? ""),
-        agent: input.agent ? String(input.agent) : "explore",
+        agent: input.agent ? String(input.agent) : "default",
         model: input.model ? String(input.model) : undefined,
+        background: true,
       });
       return { output: result };
     },

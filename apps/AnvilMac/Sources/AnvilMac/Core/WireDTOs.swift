@@ -41,6 +41,11 @@ struct SessionDTO: Decodable {
     let updatedAt: Double?
     let model: String?
     let originalModel: String?
+    let agent: String?
+    let parentSessionId: String?
+    let isSubagent: Bool?
+    let isRunning: Bool?
+    let needsPermission: Bool?
 
     func toDomain() -> SessionItem {
         SessionItem(
@@ -49,7 +54,12 @@ struct SessionDTO: Decodable {
             messageCount: messageCount ?? 0,
             updatedAt: Date(timeIntervalSince1970: (updatedAt ?? 0) / 1000.0),
             model: model,
-            originalModel: originalModel
+            originalModel: originalModel,
+            agent: agent,
+            parentSessionId: parentSessionId,
+            isSubagent: isSubagent ?? (parentSessionId != nil),
+            isRunning: isRunning ?? false,
+            needsPermission: needsPermission ?? false
         )
     }
 }
@@ -333,5 +343,63 @@ enum SlashCommandMatcher {
             !$0.name.lowercased().contains(q) && $0.description.lowercased().contains(q)
         }
         return prefixMatches + nameContains + descContains
+    }
+}
+
+enum SessionTreeBuilder {
+    static func build(
+        sessions: [SessionItem],
+        runningIds: Set<String> = [],
+        permissionWaitingIds: Set<String> = [],
+        searchQuery: String = ""
+    ) -> [SessionTreeNode] {
+        let annotated = sessions.map { s in
+            SessionItem(
+                id: s.id,
+                title: s.title,
+                messageCount: s.messageCount,
+                updatedAt: s.updatedAt,
+                model: s.model,
+                originalModel: s.originalModel,
+                agent: s.agent,
+                parentSessionId: s.parentSessionId,
+                isSubagent: s.isSubagent,
+                isRunning: s.isRunning || runningIds.contains(s.id),
+                needsPermission: s.needsPermission || permissionWaitingIds.contains(s.id)
+            )
+        }
+
+        let byId = Dictionary(uniqueKeysWithValues: annotated.map { ($0.id, $0) })
+        var childrenByParent: [String: [SessionItem]] = [:]
+        var roots: [SessionItem] = []
+
+        for item in annotated {
+            if let pid = item.parentSessionId, pid != item.id, byId[pid] != nil {
+                childrenByParent[pid, default: []].append(item)
+            } else {
+                roots.append(item)
+            }
+        }
+
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return roots.compactMap { root in
+            let allChildren = (childrenByParent[root.id] ?? []).sorted { $0.updatedAt < $1.updatedAt }
+            if q.isEmpty {
+                return SessionTreeNode(parent: root, children: allChildren)
+            }
+            let rootMatches = root.title.lowercased().contains(q)
+                || (root.agent?.lowercased().contains(q) ?? false)
+            let matchingChildren = allChildren.filter {
+                $0.title.lowercased().contains(q)
+                    || ($0.agent?.lowercased().contains(q) ?? false)
+            }
+            if rootMatches {
+                return SessionTreeNode(parent: root, children: allChildren)
+            }
+            if !matchingChildren.isEmpty {
+                return SessionTreeNode(parent: root, children: matchingChildren)
+            }
+            return nil
+        }
     }
 }

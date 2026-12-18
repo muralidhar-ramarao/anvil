@@ -188,6 +188,10 @@ export interface PermissionRequest {
   input: Record<string, unknown>;
   description: string;
   matchedRule?: PermissionRule;
+  /** Owning session ID (parent or independent subagent worker session). */
+  sessionId?: string;
+  /** Agent name requesting permission. */
+  agentName?: string;
 }
 
 export interface PermissionDecision {
@@ -294,6 +298,7 @@ export interface ToolContext {
     agent?: string;
     model?: string;
     maxTurns?: number;
+    background?: boolean;
   }) => Promise<string>;
   readMcpResource?: (server: string, uri: string) => Promise<string>;
   searchSessionRecall?: (query: string, topK?: number) => Promise<string>;
@@ -453,6 +458,10 @@ export interface SessionSummary {
   model?: string;
   originalModel?: string;
   agent?: string;
+  parentSessionId?: string;
+  isSubagent?: boolean;
+  isRunning?: boolean;
+  needsPermission?: boolean;
   filePath: string;
 }
 

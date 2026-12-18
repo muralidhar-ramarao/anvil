@@ -245,6 +245,37 @@ struct SessionItem: Identifiable, Equatable {
     let updatedAt: Date
     let model: String?
     let originalModel: String?
+    let agent: String?
+    let parentSessionId: String?
+    let isSubagent: Bool
+    let isRunning: Bool
+    let needsPermission: Bool
+
+    init(
+        id: String,
+        title: String,
+        messageCount: Int,
+        updatedAt: Date,
+        model: String?,
+        originalModel: String?,
+        agent: String? = nil,
+        parentSessionId: String? = nil,
+        isSubagent: Bool = false,
+        isRunning: Bool = false,
+        needsPermission: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.messageCount = messageCount
+        self.updatedAt = updatedAt
+        self.model = model
+        self.originalModel = originalModel
+        self.agent = agent
+        self.parentSessionId = parentSessionId
+        self.isSubagent = isSubagent
+        self.isRunning = isRunning
+        self.needsPermission = needsPermission
+    }
 
     var shortModelLabel: String? {
         guard let m = model, !m.isEmpty else { return nil }
@@ -252,6 +283,20 @@ struct SessionItem: Identifiable, Equatable {
             return String(m[m.index(after: idx)...])
         }
         return m
+    }
+}
+
+struct SessionTreeNode: Identifiable, Equatable {
+    var id: String { parent.id }
+    let parent: SessionItem
+    let children: [SessionItem]
+
+    var hasRunningChild: Bool {
+        children.contains(where: \.isRunning)
+    }
+
+    var hasChildNeedingPermission: Bool {
+        children.contains(where: \.needsPermission)
     }
 }
 
@@ -434,6 +479,8 @@ struct DiscoveredModel: Identifiable, Equatable {
 struct PermissionPrompt: Identifiable, Equatable {
     var id: String { requestId }
     let requestId: String
+    let sessionId: String
+    let agentName: String?
     let tool: String
     let target: String
     let description: String

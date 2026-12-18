@@ -345,7 +345,6 @@ export const DEFAULT_PERMISSIONS: PermissionRule[] = [
   { tool: "webfetch", action: "ask" },
   { tool: "web_search", action: "ask" },
   { tool: "browser", action: "ask" },
-  { tool: "subagent", pattern: "build*", action: "ask" },
   { tool: "subagent", action: "allow" },
   { tool: "mcp:*", action: "ask" },
 ];
