@@ -432,6 +432,105 @@ export class SessionStore {
     return true;
   }
 
+  /**
+   * Rewinds the active conversation branch to a target message node (non-destructively via a persistent
+   * `branch_label` pointer so history remains intact in JSONL and survives restarts).
+   *
+   * - `includeMessage: false` (typical for rewinding to a user prompt): moves head to the node *before*
+   *   the target message and returns `restoredPrompt` so the caller can pre-fill the composer.
+   * - `includeMessage: true` (typical for rewinding to an assistant reply): keeps everything up through
+   *   the target message and drops subsequent turns.
+   * - `restoreFiles: true`: reverts file checkpoints recorded after the rewind point in reverse order.
+   */
+  rewindToMessage(
+    messageId: string,
+    opts?: { includeMessage?: boolean; restoreFiles?: boolean }
+  ): {
+    ok: boolean;
+    headId: string | null;
+    removedMessages: number;
+    restoredPrompt?: string;
+    restoredFiles: string[];
+    deletedFiles: string[];
+  } {
+    const activePath = this.getActivePath();
+    const targetIdx = activePath.findIndex(
+      (n) => n.id === messageId || n.message?.id === messageId
+    );
+    if (targetIdx === -1) {
+      return {
+        ok: false,
+        headId: this.headId,
+        removedMessages: 0,
+        restoredFiles: [],
+        deletedFiles: [],
+      };
+    }
+
+    const targetNode = activePath[targetIdx];
+    const includeMessage = opts?.includeMessage ?? targetNode.message?.role !== "user";
+    const keepEndIdx = includeMessage ? targetIdx : targetIdx - 1;
+    const newParentId = keepEndIdx >= 0 ? activePath[keepEndIdx].id : null;
+
+    const discardedNodes = activePath.slice(keepEndIdx + 1);
+    const removedMessages = discardedNodes.filter((n) => n.type === "message").length;
+
+    let restoredPrompt: string | undefined;
+    if (!includeMessage && targetNode.message?.role === "user") {
+      const text = targetNode.message.content
+        .filter((p) => p.type === "text")
+        .map((p) => (p.type === "text" ? p.text : ""))
+        .join("\n")
+        .trim();
+      if (text) restoredPrompt = text;
+    }
+
+    const restoredFiles: string[] = [];
+    const deletedFiles: string[] = [];
+    if (opts?.restoreFiles) {
+      const checkpoints = discardedNodes.filter(
+        (n) => n.type === "checkpoint" && Array.isArray(n.snapshots) && n.snapshots.length > 0
+      );
+      for (let i = checkpoints.length - 1; i >= 0; i--) {
+        const snaps = checkpoints[i].snapshots ?? [];
+        for (const snap of snaps) {
+          if (snap.existed && snap.content !== null) {
+            fs.mkdirSync(path.dirname(snap.path), { recursive: true });
+            fs.writeFileSync(snap.path, snap.content, "utf8");
+            if (!restoredFiles.includes(snap.path)) restoredFiles.push(snap.path);
+          } else if (!snap.existed && fs.existsSync(snap.path)) {
+            fs.unlinkSync(snap.path);
+            if (!deletedFiles.includes(snap.path)) deletedFiles.push(snap.path);
+          }
+        }
+      }
+    }
+
+    // Persist the rewind as a branch pointer so reloading/restarting opens at the rewound head
+    this.appendNode({
+      id: generateId("rwd"),
+      parentId: newParentId,
+      timestamp: Date.now(),
+      type: "branch_label",
+      label: `rewind:${messageId}`,
+    });
+
+    // Rebuild undoStack along the active rewound path
+    this.undoStack = this.getActivePath()
+      .filter((n) => n.type === "checkpoint" && n.snapshots?.length)
+      .map((n) => n.snapshots!);
+    this.redoStack = [];
+
+    return {
+      ok: true,
+      headId: this.headId,
+      removedMessages,
+      restoredPrompt,
+      restoredFiles,
+      deletedFiles,
+    };
+  }
+
   getHeadId(): string | null {
     return this.headId;
   }

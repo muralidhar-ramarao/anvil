@@ -1210,6 +1210,39 @@ final class AnvilClient: ObservableObject {
         sendRpc(method: "delete_session", params: ["sessionId": sessionId])
     }
 
+    func rewindToMessage(_ messageId: String, includeMessage: Bool? = nil, restoreFiles: Bool = false) {
+        guard isConnected, !isBusy else { return }
+        var params: [String: Any] = [
+            "messageId": messageId,
+            "restoreFiles": restoreFiles,
+        ]
+        if let includeMessage {
+            params["includeMessage"] = includeMessage
+        }
+        sendRpc(method: "rewind_session", params: params) { [weak self] obj in
+            guard let self else { return }
+            guard let ok = obj["ok"] as? Bool, ok,
+                  let res = obj["result"] as? [String: Any] else { return }
+            if let restoredPrompt = res["restoredPrompt"] as? String, !restoredPrompt.isEmpty {
+                self.pendingComposerInsertion = restoredPrompt
+            }
+            let restored = (res["restoredFiles"] as? [String]) ?? []
+            let deleted = (res["deletedFiles"] as? [String]) ?? []
+            if !restored.isEmpty || !deleted.isEmpty {
+                self.workspaceFilesVersion += 1
+                var summaryParts: [String] = []
+                if !restored.isEmpty { summaryParts.append("restored \(restored.count) file\(restored.count == 1 ? "" : "s")") }
+                if !deleted.isEmpty { summaryParts.append("removed \(deleted.count) created file\(deleted.count == 1 ? "" : "s")") }
+                self.appendEntry(ChatEntry(
+                    id: UUID().uuidString,
+                    kind: .notice(level: "info"),
+                    text: "Rewound conversation & \(summaryParts.joined(separator: ", ")).",
+                    timestamp: Date()
+                ))
+            }
+        }
+    }
+
     func clearScreen() {
         entries.removeAll()
     }
@@ -1639,25 +1672,43 @@ final class AnvilClient: ObservableObject {
             let evSid = (data["sessionId"] as? String) ?? sessionId
             guard evSid == sessionId else { return }
             if let msg = data["message"] as? [String: Any],
-               (msg["role"] as? String) == "assistant",
-               let parts = msg["content"] as? [[String: Any]] {
-                let text = parts
-                    .filter { ($0["type"] as? String) == "text" }
-                    .compactMap { $0["text"] as? String }
-                    .joined()
-                let thinking = parts
-                    .filter { ($0["type"] as? String) == "thinking" }
-                    .compactMap { $0["thinking"] as? String }
-                    .joined()
-                streamState.text = ""
-                streamState.thinking = ""
-                if !text.isEmpty || !thinking.isEmpty {
-                    appendEntry(ChatEntry(
-                        id: (msg["id"] as? String) ?? UUID().uuidString,
-                        kind: .assistant(model: msg["model"] as? String, thinking: thinking.isEmpty ? nil : thinking),
-                        text: text,
-                        timestamp: Date()
-                    ))
+               let role = msg["role"] as? String {
+                if role == "user",
+                   let serverId = msg["id"] as? String,
+                   !serverId.isEmpty,
+                   let idx = entries.lastIndex(where: {
+                       if case .user = $0.kind { return true }
+                       return false
+                   }) {
+                    let old = entries[idx]
+                    if old.id != serverId {
+                        entries[idx] = ChatEntry(
+                            id: serverId,
+                            kind: old.kind,
+                            text: old.text,
+                            timestamp: old.timestamp
+                        )
+                    }
+                } else if role == "assistant",
+                          let parts = msg["content"] as? [[String: Any]] {
+                    let text = parts
+                        .filter { ($0["type"] as? String) == "text" }
+                        .compactMap { $0["text"] as? String }
+                        .joined()
+                    let thinking = parts
+                        .filter { ($0["type"] as? String) == "thinking" }
+                        .compactMap { $0["thinking"] as? String }
+                        .joined()
+                    streamState.text = ""
+                    streamState.thinking = ""
+                    if !text.isEmpty || !thinking.isEmpty {
+                        appendEntry(ChatEntry(
+                            id: (msg["id"] as? String) ?? UUID().uuidString,
+                            kind: .assistant(model: msg["model"] as? String, thinking: thinking.isEmpty ? nil : thinking),
+                            text: text,
+                            timestamp: Date()
+                        ))
+                    }
                 }
             }
 
