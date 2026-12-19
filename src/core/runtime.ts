@@ -75,6 +75,8 @@ export interface RuntimeOptions {
   prompter?: PermissionPrompter;
   skipMcp?: boolean;
   trustWorkspace?: boolean;
+  /** Defer persisting empty new sessions to disk until the first message is submitted. */
+  lazySession?: boolean;
 }
 
 export interface RuntimeEventMap {
@@ -254,7 +256,13 @@ export class AnvilRuntime extends EventEmitter {
       this.cwd,
       options.sessionId,
       undefined,
-      options.sessionId ? undefined : { model: this.activeModel, agent: this.activeAgentName }
+      options.sessionId
+        ? undefined
+        : {
+            model: this.activeModel,
+            agent: this.activeAgentName,
+            lazy: Boolean(options.lazySession),
+          }
     );
 
     if (options.sessionId) {
@@ -652,6 +660,7 @@ export class AnvilRuntime extends EventEmitter {
       this.session = new SessionStore(this.cwd, undefined, undefined, {
         model: targetModel,
         agent: this.activeAgentName,
+        lazy: Boolean(this.options.lazySession),
       });
       this.cacheSessionStore(this.session);
     } else {
@@ -872,6 +881,7 @@ export class AnvilRuntime extends EventEmitter {
       };
       turnSession.addMessage(userMessage);
       this.emit("message_complete", { sessionId: activeTurnSessionId, message: userMessage });
+      this.emitSessionsUpdated();
 
       // Track repeated identical calls for doom-loop protection
       const recentSignatures: string[] = [];

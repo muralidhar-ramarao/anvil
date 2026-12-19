@@ -77,6 +77,7 @@ program
       cliOverrides,
       skipMcp: opts.mcp === false,
       trustWorkspace: Boolean(opts.trust),
+      lazySession: Boolean(opts.lazySession),
     });
 
     await runtime.initialize();
@@ -282,6 +283,7 @@ program
   .option("--trust", "Trust workspace for this session")
   .option("-c, --continue", "Resume the most recent non-empty session in this workspace")
   .option("-r, --resume <sessionId>", "Resume a specific session by ID")
+  .option("--lazy-session", "Defer creating a new session file on disk until the first message is sent")
   .option("--cwd <dir>", "Workspace directory")
   .option("--config <path>", "Path to custom anvil.json / anvil.jsonc")
   .option("--mcp-config <path>", "Path to additional MCP server JSON config")
@@ -314,6 +316,7 @@ program
       cliOverrides,
       skipMcp: opts.mcp === false,
       trustWorkspace: Boolean(opts.trust),
+      lazySession: Boolean(opts.lazySession),
     });
     await runtime.initialize();
     await startRpcServer(runtime);

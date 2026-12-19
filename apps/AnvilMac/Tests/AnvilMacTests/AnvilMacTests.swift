@@ -389,4 +389,111 @@ final class AnvilMacTests: XCTestCase {
         XCTAssertTrue(detailedText.contains("2026"))
         XCTAssertTrue(detailedText.contains("08"))
     }
+
+    func testWorkingHourglassPhaseDrainsThenAutoFlips() {
+        let start = WorkingHourglassPhase.evaluate(cycleProgress: 0.0)
+        XCTAssertEqual(start.sandProgress, 0.0, accuracy: 0.001)
+        XCTAssertEqual(start.rotationDegrees, 0.0, accuracy: 0.001)
+
+        let midDrain = WorkingHourglassPhase.evaluate(cycleProgress: 0.39)
+        XCTAssertEqual(midDrain.sandProgress, 0.5, accuracy: 0.02)
+        XCTAssertEqual(midDrain.rotationDegrees, 0.0, accuracy: 0.001)
+        XCTAssertEqual(midDrain.streamOpacity, 1.0, accuracy: 0.01)
+
+        let midFlip = WorkingHourglassPhase.evaluate(cycleProgress: 0.89)
+        XCTAssertEqual(midFlip.sandProgress, 1.0, accuracy: 0.001)
+        XCTAssertEqual(midFlip.rotationDegrees, 90.0, accuracy: 1.0)
+        XCTAssertEqual(midFlip.streamOpacity, 0.0, accuracy: 0.001)
+
+        let endFlip = WorkingHourglassPhase.evaluate(cycleProgress: 0.999)
+        XCTAssertGreaterThan(endFlip.rotationDegrees, 175.0)
+    }
+
+    func testAnvilLayoutMetricsClampsThreeSegmentWidths() {
+        let clampedLeft = AnvilLayoutMetrics.clampLeftWidth(900, windowWidth: 1200, rightWidth: 340)
+        XCTAssertLessThanOrEqual(clampedLeft, 1200 - 340 - AnvilLayoutMetrics.minCenterWidth)
+        XCTAssertGreaterThanOrEqual(clampedLeft, AnvilLayoutMetrics.minLeftWidth)
+
+        let clampedProjects = AnvilLayoutMetrics.clampProjectsSubWidth(400, totalLeftWidth: 340)
+        XCTAssertLessThanOrEqual(clampedProjects, 340 - 165)
+        XCTAssertGreaterThanOrEqual(clampedProjects, AnvilLayoutMetrics.minProjectsSubWidth)
+
+        let clampedRight = AnvilLayoutMetrics.clampRightWidth(800, windowWidth: 1200, leftWidth: 390)
+        XCTAssertLessThanOrEqual(clampedRight, 1200 - 390 - AnvilLayoutMetrics.minCenterWidth)
+        XCTAssertGreaterThanOrEqual(clampedRight, AnvilLayoutMetrics.minRightWidth)
+
+        let clampedTerminal = AnvilLayoutMetrics.clampTerminalHeight(900, totalCenterHeight: 600)
+        XCTAssertEqual(clampedTerminal, 600 - AnvilLayoutMetrics.minChatHeight)
+        XCTAssertEqual(AnvilLayoutMetrics.clampTerminalHeight(40, totalCenterHeight: 600), AnvilLayoutMetrics.minTerminalHeight)
+    }
+
+    func testUnifiedSearchEngineFindsSessionsMessagesFilesAndActions() {
+        let now = Date()
+        let sessions = [
+            SessionItem(id: "s1", title: "Fix Terminal Split", messageCount: 4, updatedAt: now, model: "openai/gpt-4.1", originalModel: "openai/gpt-4.1", agent: "default", parentSessionId: nil, isSubagent: false, isRunning: false, needsPermission: false),
+            SessionItem(id: "s2", title: "Refactor Router", messageCount: 2, updatedAt: now, model: nil, originalModel: nil, agent: nil, parentSessionId: nil, isSubagent: false, isRunning: false, needsPermission: false),
+        ]
+        let messages = [
+            UnifiedSearchMessageInput(id: "m1", senderLabel: "You", text: "Please check the terminal tab layout", timestamp: now),
+            UnifiedSearchMessageInput(id: "m2", senderLabel: "Anvil", text: "All tests pass.", timestamp: now),
+        ]
+        let files = [
+            "apps/AnvilMac/Sources/AnvilMac/Views/Terminal/TerminalPanelView.swift",
+            "src/core/rpc.ts",
+        ]
+        let cmds = [
+            SlashCommandItem(name: "compact", usage: "/compact", description: "Compact conversation context", source: "builtin"),
+        ]
+
+        // Empty query returns instant Command Palette items
+        let emptyResults = UnifiedSearchEngine.search(
+            query: "",
+            sessions: sessions,
+            messages: messages,
+            workspaceFiles: files,
+            slashCommands: cmds,
+            activeMode: "build"
+        )
+        XCTAssertTrue(emptyResults.contains(where: { $0.payload == .toggleTerminal }))
+        XCTAssertTrue(emptyResults.contains(where: { $0.payload == .switchSession(sessionId: "s1") }))
+
+        // Query "terminal" spans sessions, messages, files, and built-in actions
+        let results = UnifiedSearchEngine.search(
+            query: "terminal",
+            sessions: sessions,
+            messages: messages,
+            workspaceFiles: files,
+            slashCommands: cmds,
+            activeMode: "build"
+        )
+        XCTAssertTrue(results.contains(where: { $0.payload == .switchSession(sessionId: "s1") }))
+        XCTAssertTrue(results.contains(where: { $0.payload == .jumpToMessage(entryId: "m1") }))
+        XCTAssertTrue(results.contains(where: { $0.payload == .insertFileReference(relativePath: "apps/AnvilMac/Sources/AnvilMac/Views/Terminal/TerminalPanelView.swift") }))
+        XCTAssertTrue(results.contains(where: { $0.payload == .toggleTerminal }))
+    }
+
+    @MainActor
+    func testTerminalManagerMultiTabLifecycle() {
+        let manager = TerminalManager()
+        XCTAssertTrue(manager.tabs.isEmpty)
+
+        let t1 = manager.createTab(cwd: "/tmp", title: "zsh", autoStart: false)
+        let t2 = manager.createTab(cwd: "/tmp", title: "dev", autoStart: false)
+        XCTAssertEqual(manager.tabs.count, 2)
+        XCTAssertEqual(manager.activeTabId, t2.id)
+
+        manager.renameTab(id: t2.id, newTitle: "api-server")
+        XCTAssertEqual(manager.activeTab?.displayTitle, "api-server")
+
+        manager.selectTab(id: t1.id)
+        XCTAssertEqual(manager.activeTabId, t1.id)
+
+        manager.closeTab(id: t1.id)
+        XCTAssertEqual(manager.tabs.count, 1)
+        XCTAssertEqual(manager.activeTabId, t2.id)
+
+        manager.closeAllTabs()
+        XCTAssertTrue(manager.tabs.isEmpty)
+        XCTAssertNil(manager.activeTabId)
+    }
 }
