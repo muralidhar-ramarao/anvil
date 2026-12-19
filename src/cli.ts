@@ -14,6 +14,7 @@ import chalk from "chalk";
 import { Command } from "commander";
 import { render } from "ink";
 import React from "react";
+import { formatDoctorReport, runDoctorChecks } from "./core/doctor.js";
 import { startRpcServer } from "./core/rpc.js";
 import { AnvilRuntime } from "./core/runtime.js";
 import { listTrustedWorkspaces, trustWorkspace, untrustWorkspace } from "./security/trust.js";
@@ -77,7 +78,8 @@ program
       cliOverrides,
       skipMcp: opts.mcp === false,
       trustWorkspace: Boolean(opts.trust),
-      lazySession: Boolean(opts.lazySession),
+      // Defer creating a new session file on disk in interactive CLI until the user sends a prompt
+      lazySession: !sessionId && !opts.print && !opts.json,
     });
 
     await runtime.initialize();
@@ -320,6 +322,24 @@ program
     });
     await runtime.initialize();
     await startRpcServer(runtime);
+  });
+
+program
+  .command("doctor")
+  .description("Run diagnostics on Node.js, Rust native core, providers, auth vault, MCP, and storage")
+  .option("--cwd <dir>", "Workspace directory")
+  .option("--json", "Output diagnostics report as JSON")
+  .action(async (opts) => {
+    const cwd = path.resolve(opts.cwd || process.cwd());
+    const report = await runDoctorChecks(cwd);
+    if (opts.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      console.log(formatDoctorReport(report));
+    }
+    if (!report.ok) {
+      process.exit(1);
+    }
   });
 
 async function runHeadless(

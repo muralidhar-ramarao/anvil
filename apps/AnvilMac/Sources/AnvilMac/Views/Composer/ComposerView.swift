@@ -68,10 +68,21 @@ struct ComposerView: View {
         return .orange
     }
 
+    private var activeDiscoveredModel: DiscoveredModel? {
+        client.discoveredModels.first(where: { $0.id == client.activeModel })
+    }
+
+    private var activeModelProviderId: String {
+        String(client.activeModel.split(separator: "/").first ?? "")
+    }
+
     private var modelHealthColor: Color {
+        if activeDiscoveredModel?.tierLocked == true {
+            return Color.orange
+        }
         switch client.modelHealthStatus {
         case "ready": return Color.green
-        case "checking": return Color.orange
+        case "checking", "tier_locked": return Color.orange
         case "unauthenticated", "not_found", "unreachable", "error": return Color.red
         default: return Color.secondary.opacity(0.5)
         }
@@ -372,7 +383,10 @@ struct ComposerView: View {
                             }
                         }
                         Divider()
-                        if !client.modelHealthMessage.isEmpty {
+                        if let lockReason = activeDiscoveredModel?.tierLockReason {
+                            Text(lockReason)
+                                .foregroundStyle(Color.orange)
+                        } else if !client.modelHealthMessage.isEmpty {
                             Text(client.modelHealthMessage)
                                 .foregroundStyle(Color.secondary)
                         }
@@ -391,14 +405,30 @@ struct ComposerView: View {
                             Circle()
                                 .fill(modelHealthColor)
                                 .frame(width: 6, height: 6)
-                            Image(systemName: "cpu")
-                                .font(.caption)
-                                .foregroundStyle(Color.secondary)
+                            if activeDiscoveredModel?.tierLocked == true {
+                                Image(systemName: "lock.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.orange)
+                            } else {
+                                Image(systemName: "cpu")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.secondary)
+                            }
                             Text(compactModelLabel)
                                 .font(.caption)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                                 .frame(maxWidth: 165, alignment: .leading)
+                            if let badge = activeDiscoveredModel?.tierBadgeText {
+                                let isPaid = activeDiscoveredModel?.isPaidBadge == true
+                                Text(badge)
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(isPaid ? Color.orange : Color.green)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(isPaid ? Color.orange.opacity(0.14) : Color.green.opacity(0.14))
+                                    .clipShape(Capsule())
+                            }
                         }
                         .padding(.horizontal, 7)
                         .padding(.vertical, 4)
@@ -408,7 +438,12 @@ struct ComposerView: View {
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                     .disabled(!client.isConnected || client.isBusy)
-                    .help(client.modelHealthMessage.isEmpty ? "Model: \(client.activeModel)" : "\(client.activeModel) — \(client.modelHealthMessage)")
+                    .help(
+                        activeDiscoveredModel?.tierLockReason
+                            ?? (activeDiscoveredModel?.isPaidBadge == true
+                                ? "Using paid model \(client.activeModel) — billed to your \(activeModelProviderId.capitalized) API key"
+                                : (client.modelHealthMessage.isEmpty ? "Model: \(client.activeModel)" : "\(client.activeModel) — \(client.modelHealthMessage)"))
+                    )
 
                     // Effort level dropdown
                     Menu {

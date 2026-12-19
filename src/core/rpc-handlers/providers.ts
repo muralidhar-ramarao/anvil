@@ -46,6 +46,7 @@ export async function handleProviderRpc(
         clientId: p.clientId,
         clientSecret: p.clientSecret,
         onComplete: (outcome) => {
+          runtime.router.clearTierLocksForProvider(p.providerId);
           emitEvent("provider_auth_updated", {
             ...outcome,
             providers: listProviderAuthStatuses(runtime.config),
@@ -69,6 +70,7 @@ export async function handleProviderRpc(
         authMethod: "api_key",
         accountLabel: p.accountLabel,
       });
+      runtime.router.clearTierLocksForProvider(p.providerId);
       let testResult:
         | { ok: boolean; latencyMs: number; modelCount?: number; error?: string }
         | undefined;
@@ -96,6 +98,7 @@ export async function handleProviderRpc(
       const p = validateRpcParams("logout_provider", rawParams);
       cancelOAuthFlow();
       const cleared = clearProviderCredential(p.providerId);
+      runtime.router.clearTierLocksForProvider(p.providerId);
       const providers = listProviderAuthStatuses(runtime.config);
       emitEvent("provider_auth_updated", {
         providerId: p.providerId,
@@ -129,6 +132,11 @@ export async function handleProviderRpc(
       const outcome = await checkModelHealth(resolved.providerConfig, resolved.modelId, {
         warmUp: p.warmUp,
       });
+      if (outcome.tierLocked) {
+        runtime.router.markModelTierLocked(resolved.spec, outcome.message);
+      } else if (outcome.ok && outcome.warmedUp) {
+        runtime.router.clearTierLock(resolved.spec);
+      }
       sendOk(id, outcome);
       return true;
     }

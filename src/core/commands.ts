@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EXECUTION_MODES, isExecutionMode } from "../agents/registry.js";
+import { checkModelHealth } from "../providers/health.js";
 import { isPathInsideWorkspace, isSensitiveHostPath } from "../security/paths.js";
 import { SessionStore } from "../session/store.js";
 import { APP_VERSION } from "../version.js";
@@ -49,7 +50,9 @@ export const BUILTIN_SLASH_COMMANDS: Array<{ name: string; usage: string; descri
   { name: "reload", usage: "/reload", description: "Hot-reload config, extensions, hooks, and agents" },
   { name: "ext", usage: "/ext", description: "List loaded extensions, tools, commands, and hooks" },
   { name: "diff", usage: "/diff", description: "Show git status and diff stat without spending tokens" },
-  { name: "copy", usage: "/copy", description: "Copy the last assistant response to system clipboard" },
+  { name: "copy", usage: "/copy [code [n]]", description: "Copy the last assistant response (or fenced code block) to clipboard" },
+  { name: "rewind", usage: "/rewind [n|msgId] [--restore]", description: "List prompts or non-destructively rewind conversation (optionally restoring edited files)" },
+  { name: "warmup", usage: "/warmup [provider/model]", description: "Verify & warm up active model endpoint and check latency/availability" },
   { name: "export", usage: "/export [file.md]", description: "Export active conversation branch as Markdown" },
   { name: "fork", usage: "/fork [label]", description: "Create a branch in the session tree" },
   { name: "tree", usage: "/tree", description: "Show branches in the current session tree" },
@@ -80,6 +83,62 @@ function fmtTok(n: number): string {
 function shortenHome(p: string): string {
   const home = os.homedir();
   return p.startsWith(home) ? `~${p.slice(home.length)}` : p;
+}
+
+export interface ExtractedCodeBlock {
+  language: string;
+  code: string;
+}
+
+/**
+ * Extracts fenced Markdown code blocks (``` or ~~~) from an assistant response.
+ */
+export function extractFencedCodeBlocks(markdown: string): ExtractedCodeBlock[] {
+  if (!markdown) return [];
+  const lines = markdown.split(/\r?\n/);
+  const blocks: ExtractedCodeBlock[] = [];
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLen = 0;
+  let lang = "text";
+  let buf: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (fenceChar) {
+      let count = 0;
+      while (count < trimmed.length && trimmed[count] === fenceChar) count++;
+      if (count >= fenceLen && trimmed.slice(count).trim() === "") {
+        blocks.push({ language: lang, code: buf.join("\n") });
+        fenceChar = null;
+        fenceLen = 0;
+        lang = "text";
+        buf = [];
+      } else {
+        buf.push(line);
+      }
+      continue;
+    }
+
+    const first = trimmed[0];
+    if (first === "`" || first === "~") {
+      let count = 0;
+      while (count < trimmed.length && trimmed[count] === first) count++;
+      if (count >= 3) {
+        const info = trimmed.slice(count).trim();
+        if (first === "~" || !info.includes("`")) {
+          fenceChar = first;
+          fenceLen = count;
+          const token = info.split(/\s+/)[0];
+          lang = token || "text";
+          buf = [];
+        }
+      }
+    }
+  }
+  if (fenceChar && buf.length > 0) {
+    blocks.push({ language: lang, code: buf.join("\n") });
+  }
+  return blocks;
 }
 
 function copyToClipboard(text: string): { ok: boolean; tool?: string; error?: string } {
@@ -387,11 +446,115 @@ export async function executeSlashCommand(
       if (!text) {
         return { output: "No assistant response available to copy." };
       }
+
+      const tokens = args ? args.split(/\s+/).filter(Boolean) : [];
+      if (tokens[0]?.toLowerCase() === "code") {
+        const blocks = extractFencedCodeBlocks(text);
+        if (blocks.length === 0) {
+          return { output: "No fenced code blocks found in the last assistant response." };
+        }
+        const requestedIdx = tokens[1] ? Number.parseInt(tokens[1], 10) : blocks.length;
+        if (!Number.isFinite(requestedIdx) || requestedIdx < 1 || requestedIdx > blocks.length) {
+          return {
+            output: `Invalid code block index "${tokens[1]}". Last response has ${blocks.length} code block(s) (1..${blocks.length}).`,
+          };
+        }
+        const chosen = blocks[requestedIdx - 1];
+        const res = copyToClipboard(chosen.code);
+        return {
+          output: res.ok
+            ? `Copied code block #${requestedIdx} (${chosen.language}, ${chosen.code.length} chars) to clipboard via ${res.tool}.`
+            : `Clipboard unavailable: ${res.error}`,
+        };
+      }
+
       const res = copyToClipboard(text);
       return {
         output: res.ok
           ? `Copied last response (${text.length} chars) to clipboard via ${res.tool}.`
           : `Clipboard unavailable: ${res.error}`,
+      };
+    }
+
+    case "rewind": {
+      const msgs = runtime.session.getAllActiveMessages();
+      const userMsgs = msgs.filter((m) => m.role === "user");
+      if (userMsgs.length === 0) {
+        return { output: "No user messages in this session to rewind to." };
+      }
+
+      const tokens = args ? args.split(/\s+/).filter(Boolean) : [];
+      const restoreFiles = tokens.some((t) => t === "--restore" || t === "restore");
+      const targetToken = tokens.find((t) => t !== "--restore" && t !== "restore");
+
+      if (!targetToken) {
+        const listLines = userMsgs.map((m, idx) => {
+          const preview = m.content
+            .filter((p) => p.type === "text")
+            .map((p) => p.text)
+            .join(" ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 72);
+          return `  #${idx + 1} [${m.id}] ${preview || "(attachment)"}`;
+        });
+        return {
+          output: [
+            "Rewindable Prompts (non-destructive checkpoint rewind):",
+            ...listLines,
+            "",
+            "Usage: /rewind <#|messageId> [--restore]",
+            "  Example: /rewind 2           (rewind conversation to before prompt #2)",
+            "  Example: /rewind 2 --restore (also revert file edits made after prompt #2)",
+          ].join("\n"),
+        };
+      }
+
+      let targetMsg = userMsgs.find((m) => m.id === targetToken);
+      if (!targetMsg) {
+        const numeric = Number.parseInt(targetToken.replace(/^#/, ""), 10);
+        if (Number.isFinite(numeric) && numeric >= 1 && numeric <= userMsgs.length) {
+          targetMsg = userMsgs[numeric - 1];
+        }
+      }
+      if (!targetMsg) {
+        return {
+          output: `Prompt "${targetToken}" not found. Run /rewind to list rewindable prompts (1..${userMsgs.length}).`,
+        };
+      }
+
+      const outcome = runtime.rewindToMessage(targetMsg.id, {
+        includeMessage: false,
+        restoreFiles,
+      });
+      if (!outcome) {
+        return { output: `Could not rewind to "${targetMsg.id}".` };
+      }
+
+      const bits = [
+        `Rewound session to before "${targetMsg.id}" (removed ${outcome.removedMessages} message(s)).`,
+      ];
+      if (restoreFiles) {
+        bits.push(
+          `Restored ${outcome.restoredFiles.length} file(s), removed ${outcome.deletedFiles.length} created file(s).`
+        );
+      }
+      if (outcome.restoredPrompt) {
+        bits.push(`Previous prompt: ${outcome.restoredPrompt.slice(0, 140)}`);
+      }
+      return { output: bits.join("\n"), action: "hydrate_session" };
+    }
+
+    case "warmup": {
+      const targetSpec = args || runtime.getActiveModel();
+      const resolved = runtime.router.resolveSpec(targetSpec);
+      notify(`Warming up ${resolved.spec}...`, "info");
+      const health = await checkModelHealth(resolved.providerConfig, resolved.modelId, {
+        warmUp: true,
+      });
+      const icon = health.ok ? "✓" : "✗";
+      return {
+        output: `${icon} ${resolved.spec} [${health.status}] (${health.latencyMs}ms): ${health.message}`,
       };
     }
 

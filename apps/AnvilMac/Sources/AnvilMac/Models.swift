@@ -474,6 +474,57 @@ struct DiscoveredModel: Identifiable, Equatable {
     let name: String
     let contextWindow: Int
     let supportsThinking: Bool
+    let pricingTier: String? // "free" | "local" | "paid"
+    let tierLocked: Bool
+    let tierLockReason: String?
+    let upgradeUrl: String?
+
+    init(
+        provider: String,
+        modelId: String,
+        name: String,
+        contextWindow: Int,
+        supportsThinking: Bool,
+        pricingTier: String? = nil,
+        tierLocked: Bool = false,
+        tierLockReason: String? = nil,
+        upgradeUrl: String? = nil
+    ) {
+        self.provider = provider
+        self.modelId = modelId
+        self.name = name
+        self.contextWindow = contextWindow
+        self.supportsThinking = supportsThinking
+        self.pricingTier = pricingTier
+        self.tierLocked = tierLocked
+        self.tierLockReason = tierLockReason
+        self.upgradeUrl = upgradeUrl
+    }
+
+    var tierBadgeText: String? {
+        if tierLocked { return nil }
+        switch pricingTier {
+        case "free": return "Free"
+        case "local": return "Local"
+        case "paid": return "Paid"
+        default: return nil
+        }
+    }
+
+    var isPaidBadge: Bool {
+        pricingTier == "paid" && !tierLocked
+    }
+
+    func menuRowTitle(useFullId: Bool = false) -> String {
+        let base = useFullId ? id : name
+        if tierLocked {
+            return "\(base) — Paid (Locked)"
+        }
+        if let badge = tierBadgeText {
+            return "\(base) — \(badge)"
+        }
+        return base
+    }
 }
 
 struct PermissionPrompt: Identifiable, Equatable {
