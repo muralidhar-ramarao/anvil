@@ -53,6 +53,7 @@ export class SessionStore {
   private stickyAgent?: string;
   private parentSessionId?: string;
   private isSubagent = false;
+  private persistedToDisk = false;
 
   constructor(
     cwd: string,
@@ -64,6 +65,7 @@ export class SessionStore {
       parentSessionId?: string;
       title?: string;
       isSubagent?: boolean;
+      lazy?: boolean;
     }
   ) {
     this.cwd = path.resolve(cwd);
@@ -74,6 +76,7 @@ export class SessionStore {
     this.filePath = path.join(sessionsDir, `${this.id}.jsonl`);
 
     if (fs.existsSync(this.filePath)) {
+      this.persistedToDisk = true;
       this.loadFromDisk();
     } else {
       this.originalModel = initialMeta?.model;
@@ -84,6 +87,8 @@ export class SessionStore {
       if (initialMeta?.title && initialMeta.title.trim()) {
         this.title = initialMeta.title.trim().slice(0, 72);
       }
+      const shouldDeferDisk = Boolean(initialMeta?.lazy && !this.isSubagent);
+      this.persistedToDisk = !shouldDeferDisk;
       this.appendNode({
         id: generateId("meta"),
         parentId: null,
@@ -99,10 +104,12 @@ export class SessionStore {
           ...(this.isSubagent ? { isSubagent: true } : {}),
         },
       });
-      try {
-        fs.chmodSync(this.filePath, 0o600);
-      } catch {
-        // ignore on non-POSIX filesystems
+      if (this.persistedToDisk) {
+        try {
+          fs.chmodSync(this.filePath, 0o600);
+        } catch {
+          // ignore on non-POSIX filesystems
+        }
       }
     }
   }
@@ -184,11 +191,48 @@ export class SessionStore {
     this.orderedIds.push(node.id);
     this.headId = node.id;
     this.updatedAt = node.timestamp;
-    fs.appendFileSync(this.filePath, `${JSON.stringify(node)}\n`, {
+    if (this.persistedToDisk) {
+      fs.appendFileSync(this.filePath, `${JSON.stringify(node)}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+    }
+    return node;
+  }
+
+  private ensurePersisted(): void {
+    if (this.persistedToDisk) return;
+    for (const id of this.orderedIds) {
+      const node = this.nodes.get(id);
+      if (node?.type === "metadata") {
+        node.metadata = {
+          ...(node.metadata ?? {}),
+          sessionId: this.id,
+          cwd: this.cwd,
+          title: this.title,
+          ...(this.stickyModel ? { model: this.stickyModel, originalModel: this.originalModel } : {}),
+          ...(this.stickyAgent ? { agent: this.stickyAgent } : {}),
+          ...(this.parentSessionId ? { parentSessionId: this.parentSessionId } : {}),
+          ...(this.isSubagent ? { isSubagent: true } : {}),
+        };
+        break;
+      }
+    }
+    const lines = this.orderedIds
+      .map((id) => this.nodes.get(id))
+      .filter((n): n is SessionNode => Boolean(n))
+      .map((n) => JSON.stringify(n))
+      .join("\n");
+    fs.writeFileSync(this.filePath, lines ? `${lines}\n` : "", {
       encoding: "utf8",
       mode: 0o600,
     });
-    return node;
+    try {
+      fs.chmodSync(this.filePath, 0o600);
+    } catch {
+      // ignore on non-POSIX filesystems
+    }
+    this.persistedToDisk = true;
   }
 
   private accumulateUsage(u: TokenUsage): void {
@@ -221,13 +265,18 @@ export class SessionStore {
     if (message.usage) {
       this.accumulateUsage(message.usage);
     }
-    return this.appendNode({
+    const wasPersisted = this.persistedToDisk;
+    const node = this.appendNode({
       id: message.id || generateId("msg"),
       parentId: this.headId,
       timestamp: message.timestamp || Date.now(),
       type: "message",
       message,
     });
+    if (!wasPersisted) {
+      this.ensurePersisted();
+    }
+    return node;
   }
 
   recordModelChange(model: string, previousModel?: string): SessionNode | null {
@@ -302,14 +351,16 @@ export class SessionStore {
     this.nodes.set(metaNode.id, metaNode);
     this.orderedIds.push(metaNode.id);
     this.headId = metaNode.id;
-    fs.writeFileSync(this.filePath, `${JSON.stringify(metaNode)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    try {
-      fs.chmodSync(this.filePath, 0o600);
-    } catch {
-      // ignore on non-POSIX filesystems
+    if (this.persistedToDisk) {
+      fs.writeFileSync(this.filePath, `${JSON.stringify(metaNode)}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      try {
+        fs.chmodSync(this.filePath, 0o600);
+      } catch {
+        // ignore on non-POSIX filesystems
+      }
     }
   }
 
