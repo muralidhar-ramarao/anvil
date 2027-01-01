@@ -496,4 +496,27 @@ final class AnvilMacTests: XCTestCase {
         XCTAssertTrue(manager.tabs.isEmpty)
         XCTAssertNil(manager.activeTabId)
     }
+
+    func testUserTurnMarkerBuilderExtractsNumberedUserPromptsWithTimestamps() {
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_120)
+        let entries: [ChatEntry] = [
+            ChatEntry(id: "u1", kind: .user(agent: "default", attachments: []), text: "First question\nwith newline", timestamp: t1),
+            ChatEntry(id: "a1", kind: .assistant(model: "gpt-4.1", thinking: nil), text: "Answer 1", timestamp: t1.addingTimeInterval(5)),
+            ChatEntry(id: "n1", kind: .notice(level: "info"), text: "Warm-up complete", timestamp: t1.addingTimeInterval(6)),
+            ChatEntry(id: "u2", kind: .user(agent: "default", attachments: ["diagram.png"]), text: "", timestamp: t2),
+        ]
+
+        let markers = UserTurnMarkerBuilder.build(from: entries)
+        XCTAssertEqual(markers.count, 2)
+        XCTAssertEqual(markers[0].id, "u1")
+        XCTAssertEqual(markers[0].index, 1)
+        XCTAssertEqual(markers[0].preview, "First question with newline")
+        XCTAssertEqual(markers[0].timestamp, t1)
+
+        XCTAssertEqual(markers[1].id, "u2")
+        XCTAssertEqual(markers[1].index, 2)
+        XCTAssertEqual(markers[1].preview, "Attached: diagram.png")
+        XCTAssertEqual(markers[1].timestamp, t2)
+    }
 }
