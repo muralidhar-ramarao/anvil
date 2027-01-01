@@ -75,6 +75,7 @@ final class AnvilClient: ObservableObject {
     ]
     let browserController = BrowserController()
     @Published var yolo: Bool = false
+    @Published var verifyToolResponses: Bool = true
     @Published var nativeRustActive: Bool = false
     @Published var nativeFeatures: [String] = []
     @Published var mcpServers: [McpServerSummary] = []
@@ -819,6 +820,12 @@ final class AnvilClient: ObservableObject {
         guard isConnected else { return }
         yolo = enabled
         sendRpc(method: "set_yolo", params: ["enabled": enabled])
+    }
+
+    func setVerifyToolResponses(_ enabled: Bool) {
+        guard isConnected else { return }
+        verifyToolResponses = enabled
+        sendRpc(method: "set_verify", params: ["enabled": enabled])
     }
 
     private func cacheEntries(_ items: [ChatEntry], for sid: String) {
@@ -1816,6 +1823,7 @@ final class AnvilClient: ObservableObject {
                 activeAgent = name
             }
             if let y = data["yolo"] as? Bool { yolo = y }
+            if let v = data["verifyToolResponses"] as? Bool { verifyToolResponses = v }
 
         case "mcp_updated":
             if let srvs = data["servers"] as? [[String: Any]] {
@@ -1907,6 +1915,9 @@ final class AnvilClient: ObservableObject {
             activeAgent = name
         }
         if let y = snap["yolo"] as? Bool, yolo != y { yolo = y }
+        if let v = snap["verifyToolResponses"] as? Bool, verifyToolResponses != v {
+            verifyToolResponses = v
+        }
 
         if let toolsList = snap["builtinTools"] as? [String], !toolsList.isEmpty {
             builtinTools = toolsList

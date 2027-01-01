@@ -279,6 +279,9 @@ export const RPC_PARAM_SCHEMAS = {
   set_yolo: z.object({
     enabled: z.boolean(),
   }),
+  set_verify: z.object({
+    enabled: z.boolean(),
+  }),
   abort: z
     .object({
       sessionId: z.string().min(1).optional(),

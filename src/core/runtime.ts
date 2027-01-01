@@ -24,6 +24,7 @@ import { createBuiltinTools } from "../tools/builtin.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { compactConversation } from "./compactor.js";
 import { LatencyTracker } from "./latency.js";
+import { type TurnToolObservation, verifyToolBackedResponse } from "./verifier.js";
 import {
   buildSystemPrompt as buildSystemPromptText,
   computeContextBreakdown,
@@ -178,6 +179,7 @@ export class AnvilRuntime extends EventEmitter {
   private activeAgentName: string;
   private effortLevel: EffortLevel;
   private effortExplicit = false;
+  private verifyToolResponses = true;
   private prompter?: PermissionPrompter;
   private browserHandler?: (
     cmd: BrowserCommandPayload,
@@ -227,6 +229,7 @@ export class AnvilRuntime extends EventEmitter {
       this.activeAgentName = this.config.defaultAgent || "default";
     }
     this.effortLevel = effortFromBudget(this.config.thinkingBudget);
+    this.verifyToolResponses = this.config.verifyToolResponses ?? true;
 
     this.native = getNativeBridge();
     this.router = new ModelRouter(this.config);
@@ -472,6 +475,16 @@ export class AnvilRuntime extends EventEmitter {
   setYolo(enabled: boolean): void {
     this.config.yolo = enabled;
     this.permissions.setYolo(enabled);
+    this.emitStateChanged();
+  }
+
+  getVerifyToolResponses(): boolean {
+    return this.verifyToolResponses;
+  }
+
+  setVerifyToolResponses(enabled: boolean): void {
+    this.verifyToolResponses = enabled;
+    this.config.verifyToolResponses = enabled;
     this.emitStateChanged();
   }
 
@@ -769,6 +782,7 @@ export class AnvilRuntime extends EventEmitter {
       model: this.getActiveModel(),
       agent: this.getActiveAgentRaw(),
       yolo: this.permissions.isYolo(),
+      verifyToolResponses: this.verifyToolResponses,
       effort: this.effortLevel,
       sessionId: this.session.id,
     });
@@ -885,6 +899,8 @@ export class AnvilRuntime extends EventEmitter {
 
       // Track repeated identical calls for doom-loop protection
       const recentSignatures: string[] = [];
+      // Track raw tool observations in this turn for the post-tool verification pass
+      const turnToolObservations: TurnToolObservation[] = [];
 
       for (let step = 0; step < this.config.maxTurns; step++) {
         if (abortController.signal.aborted) break;
@@ -1128,6 +1144,47 @@ export class AnvilRuntime extends EventEmitter {
           usage: stepUsage,
         });
         lastAssistantMessage = afterModel.message;
+
+        // Post-tool Generate -> Audit verification pass:
+        // When finishing a turn that ran tools, independently check numeric comparisons,
+        // units, and factual alignment against the raw tool outputs before finalizing.
+        if (
+          toolCalls.length === 0 &&
+          !abortController.signal.aborted &&
+          this.verifyToolResponses &&
+          turnToolObservations.length > 0
+        ) {
+          const draftText = lastAssistantMessage.content
+            .filter((p): p is { type: "text"; text: string } => p.type === "text")
+            .map((p) => p.text)
+            .join("\n")
+            .trim();
+          if (draftText.length > 0) {
+            const verification = await verifyToolBackedResponse({
+              userPrompt: rawPrompt,
+              toolObservations: turnToolObservations,
+              draftResponse: draftText,
+              modelSpec: effectiveSpec,
+              router: this.router,
+              signal: abortController.signal,
+            });
+            if (verification.corrected && verification.correctedResponse) {
+              const nonTextParts = lastAssistantMessage.content.filter((p) => p.type !== "text");
+              lastAssistantMessage = {
+                ...lastAssistantMessage,
+                content: [
+                  ...nonTextParts,
+                  { type: "text", text: verification.correctedResponse },
+                ],
+              };
+              this.emit("log", {
+                message: `Verifier caught & corrected (${verification.latencyMs}ms): ${verification.issue}`,
+                level: "info",
+              });
+            }
+          }
+        }
+
         turnSession.addMessage(lastAssistantMessage);
         this.emit("message_complete", {
           sessionId: activeTurnSessionId,
@@ -1387,6 +1444,14 @@ export class AnvilRuntime extends EventEmitter {
             diff: afterTool.result.diff,
             metadata: afterTool.result.metadata,
           });
+          if (tc.name !== "todo_write" && tc.name !== "todo_read") {
+            turnToolObservations.push({
+              tool: tc.name,
+              target,
+              output: afterTool.result.output,
+              isError: afterTool.result.isError,
+            });
+          }
           if (afterTool.result.images && afterTool.result.images.length > 0) {
             for (const img of afterTool.result.images) {
               toolVisualParts.push(img);

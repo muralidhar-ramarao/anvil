@@ -332,6 +332,14 @@ struct TopWindowBarView: View {
                     }
                     .disabled(!client.isConnected)
 
+                    Toggle(isOn: Binding(
+                        get: { client.verifyToolResponses },
+                        set: { client.setVerifyToolResponses($0) }
+                    )) {
+                        Label("Verify Tool Answers", systemImage: "checkmark.shield")
+                    }
+                    .disabled(!client.isConnected)
+
                     Toggle(isOn: $showThinking) {
                         Label("Show Reasoning Blocks", systemImage: "brain.head.profile")
                     }

@@ -62,6 +62,7 @@ export const BUILTIN_SLASH_COMMANDS: Array<{ name: string; usage: string; descri
   { name: "sessions", usage: "/sessions", description: "Browse or resume saved sessions" },
   { name: "new", usage: "/new", description: "Start a fresh session" },
   { name: "yolo", usage: "/yolo [on|off]", description: "Toggle YOLO auto-approve mode" },
+  { name: "verify", usage: "/verify [on|off]", description: "Toggle post-tool Generate -> Audit response verification" },
   { name: "thinking", usage: "/thinking", description: "Toggle thinking/reasoning visibility" },
   { name: "permissions", usage: "/permissions", description: "Show active permission rules & session approvals" },
   { name: "todos", usage: "/todos", description: "Show current session todo list" },
@@ -936,6 +937,19 @@ export async function executeSlashCommand(
       runtime.setYolo(next);
       return {
         output: `YOLO auto-approve mode: ${next ? "ON (still respects explicit deny & PLAN rules)" : "OFF"}`,
+      };
+    }
+
+    case "verify": {
+      const next =
+        args === "on"
+          ? true
+          : args === "off"
+          ? false
+          : !runtime.getVerifyToolResponses();
+      runtime.setVerifyToolResponses(next);
+      return {
+        output: `Post-tool response verification (Generate -> Audit): ${next ? "ON (audits tool-backed answers for numeric/factual accuracy)" : "OFF"}`,
       };
     }
 

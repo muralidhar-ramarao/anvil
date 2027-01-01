@@ -609,6 +609,8 @@ export interface AnvilConfig {
   useNativePty: boolean;
   yolo: boolean;
   showThinking: boolean;
+  /** Run an independent Generate -> Audit check on final answers after tool calls. */
+  verifyToolResponses?: boolean;
   providers: Record<string, ProviderConfig>;
   mcpServers: Record<string, McpServerConfig>;
   permissions: PermissionRule[];

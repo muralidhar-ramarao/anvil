@@ -369,6 +369,7 @@ export const DEFAULT_CONFIG: AnvilConfig = {
   useNativePty: true,
   yolo: false,
   showThinking: true,
+  verifyToolResponses: true,
   providers: structuredClone(BUILTIN_PROVIDERS),
   mcpServers: {},
   permissions: structuredClone(DEFAULT_PERMISSIONS),

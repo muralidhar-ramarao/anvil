@@ -338,6 +338,7 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       agentsDetailed: runtime.agents.listAll().map(serializeAgentDetail),
       builtinTools: BUILTIN_TOOL_LIST,
       yolo: runtime.permissions.isYolo(),
+      verifyToolResponses: runtime.getVerifyToolResponses(),
       native: runtime.native.getStatus(),
       mcpServers: runtime.mcp.getServerStates().map(serializeMcpServer),
       providers: listProviderAuthStatuses(runtime.config),
@@ -621,6 +622,13 @@ export async function startRpcServer(runtime: AnvilRuntime): Promise<void> {
       case "set_yolo": {
         const p = validateRpcParams("set_yolo", rawParams);
         runtime.setYolo(p.enabled);
+        sendOk(id, buildSnapshot({ includeMessages: false, includeSessions: false }));
+        return;
+      }
+
+      case "set_verify": {
+        const p = validateRpcParams("set_verify", rawParams);
+        runtime.setVerifyToolResponses(p.enabled);
         sendOk(id, buildSnapshot({ includeMessages: false, includeSessions: false }));
         return;
       }

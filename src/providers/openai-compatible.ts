@@ -134,18 +134,36 @@ export class OpenAICompatibleProvider implements ModelProvider {
     if (!isLocal) {
       body.stream_options = { include_usage: true };
     }
-    if (params.temperature !== undefined) {
+    const isOpenAIReasoning = /^(o1|o3|o4|gpt-5)/i.test(params.model);
+    const isGenericReasoning = /reasoner|deepseek-r1|qwq/i.test(params.model);
+    const isOpenRouterReasoning =
+      config.id === "openrouter" &&
+      /o1|o3|o4|gpt-5|claude-3\.7|claude-sonnet-4|claude-opus-4|gemini-(2\.5|3|4)|deepseek-r1|qwq|qwen3|reasoner|grok-3-mini|grok-4/i.test(
+        params.model
+      );
+    const isOllamaThinking =
+      config.id === "ollama" && /qwen3|deepseek-r1|qwq|gpt-oss|nemotron/i.test(params.model);
+
+    if (params.temperature !== undefined && !isOpenAIReasoning) {
       body.temperature = params.temperature;
     }
     if (params.maxTokens !== undefined) {
-      body.max_tokens = params.maxTokens;
+      if (isOpenAIReasoning) {
+        body.max_completion_tokens = params.maxTokens;
+      } else {
+        body.max_tokens = params.maxTokens;
+      }
     }
-    if (
-      params.effort &&
-      params.effort !== "off" &&
-      /^(o1|o3|o4|gpt-5)|reasoner|deepseek-r1|qwq/i.test(params.model)
-    ) {
-      body.reasoning_effort = params.effort;
+    if (params.effort && params.effort !== "off") {
+      if (isOpenAIReasoning || isGenericReasoning) {
+        body.reasoning_effort = params.effort;
+      } else if (isOpenRouterReasoning) {
+        body.reasoning = { effort: params.effort };
+      } else if (isOllamaThinking) {
+        body.think = true;
+      }
+    } else if (params.effort === "off" && isOllamaThinking) {
+      body.think = false;
     }
     if (params.tools.length > 0) {
       body.tools = params.tools.map((t) => ({
