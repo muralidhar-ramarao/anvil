@@ -1,8 +1,18 @@
+import AppKit
 import Darwin
 import SwiftUI
 
+private final class AnvilAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Ensure bare `swift run` launches activate as a normal foreground macOS app with Dock icon & focus
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
 @main
 struct AnvilMacApp: App {
+    @NSApplicationDelegateAdaptor(AnvilAppDelegate.self) private var appDelegate
     @StateObject private var client = AnvilClient()
 
     init() {
