@@ -44,71 +44,354 @@ enum TranscriptBlockBuilder {
     }
 }
 
+// MARK: - User Input Turn Markers (Navigation Assist)
+
+struct UserTurnMarker: Identifiable, Equatable {
+    let id: String
+    let index: Int
+    let preview: String
+    let timestamp: Date
+}
+
+enum UserTurnMarkerBuilder {
+    static func build(from entries: [ChatEntry]) -> [UserTurnMarker] {
+        var markers: [UserTurnMarker] = []
+        var turnNum = 0
+        for entry in entries {
+            guard case .user(_, let attachments) = entry.kind else { continue }
+            turnNum += 1
+            let cleaned = entry.text
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let preview: String
+            if !cleaned.isEmpty {
+                preview = cleaned.count > 72 ? String(cleaned.prefix(72)) + "…" : cleaned
+            } else if !attachments.isEmpty {
+                preview = "Attached: " + attachments.joined(separator: ", ")
+            } else {
+                preview = "Prompt #\(turnNum)"
+            }
+            markers.append(UserTurnMarker(
+                id: entry.id,
+                index: turnNum,
+                preview: preview,
+                timestamp: entry.timestamp
+            ))
+        }
+        return markers
+    }
+}
+
+private struct UserTurnInlineMarkerView: View {
+    let turnIndex: Int
+    let timestamp: Date
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 0.75)
+
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(Color.accentColor.opacity(0.8))
+                    .frame(width: 5, height: 5)
+                Text("Prompt #\(turnIndex)")
+                    .font(AnvilFont.badge)
+                    .foregroundStyle(Color.secondary)
+                Text("•")
+                    .font(AnvilFont.badge)
+                    .foregroundStyle(Color.secondary.opacity(0.55))
+                Text(ChatTimestampFormatter.compact(timestamp))
+                    .font(AnvilFont.tabularSmall)
+                    .foregroundStyle(Color.secondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2.5)
+            .background(Color.primary.opacity(0.04))
+            .clipShape(Capsule(style: .continuous))
+            .help("User input received \(ChatTimestampFormatter.detailed(timestamp))")
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 0.75)
+        }
+        .padding(.top, turnIndex == 1 ? 0 : 6)
+        .padding(.bottom, 2)
+    }
+}
+
+/// Floating trailing-edge vertical tick rail (Antigravity-style turn navigator).
+/// Shows one crisp marker tick per user request; hovering reveals a Liquid Glass
+/// preview with prompt number, received timestamp, and snippet; clicking jumps straight there.
+private struct UserTurnNavigatorRail: View {
+    let markers: [UserTurnMarker]
+    @Binding var activeMarkerId: String?
+    let onJumpTo: (UserTurnMarker) -> Void
+
+    @State private var hoveredMarkerId: String? = nil
+    @State private var isRailHovered: Bool = false
+
+    private var activeIndex: Int {
+        if let activeId = activeMarkerId,
+           let idx = markers.firstIndex(where: { $0.id == activeId }) {
+            return idx
+        }
+        return max(0, markers.count - 1)
+    }
+
+    private var hoveredMarker: UserTurnMarker? {
+        guard let id = hoveredMarkerId else { return nil }
+        return markers.first(where: { $0.id == id })
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            // Floating Liquid Glass hover preview card
+            if let hovered = hoveredMarker {
+                AnvilGlassSegment(cornerRadius: 10, elevated: true) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("#\(hovered.index)")
+                                .font(AnvilFont.badge)
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Color.accentColor.opacity(0.14))
+                                .clipShape(Capsule(style: .continuous))
+
+                            Text(ChatTimestampFormatter.compact(hovered.timestamp))
+                                .font(AnvilFont.tabularSmall)
+                                .foregroundStyle(Color.secondary)
+
+                            Spacer(minLength: 4)
+                        }
+
+                        Text(hovered.preview)
+                            .font(AnvilFont.secondaryUI)
+                            .foregroundStyle(Color(nsColor: .labelColor))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                }
+                .frame(width: 230)
+                .fixedSize(horizontal: false, vertical: true)
+                .allowsHitTesting(false)
+                .transition(.opacity.combined(with: .move(edge: .trailing)))
+            }
+
+            // Compact vertical tick strip + prev/next jump buttons
+            VStack(spacing: 4) {
+                if markers.count > 1 {
+                    Button {
+                        let prevIdx = max(0, activeIndex - 1)
+                        onJumpTo(markers[prevIdx])
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(activeIndex > 0 ? Color.secondary : Color.secondary.opacity(0.28))
+                            .frame(width: 18, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(activeIndex <= 0)
+                    .help("Jump to previous user prompt")
+                }
+
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 6) {
+                        ForEach(markers) { marker in
+                            let isHovered = hoveredMarkerId == marker.id
+                            let isActive = activeMarkerId == marker.id
+                            Button {
+                                onJumpTo(marker)
+                            } label: {
+                                HStack(spacing: 0) {
+                                    Spacer(minLength: 0)
+                                    Capsule(style: .continuous)
+                                        .fill(
+                                            isHovered || isActive
+                                                ? Color.accentColor
+                                                : Color.secondary.opacity(isRailHovered ? 0.55 : 0.34)
+                                        )
+                                        .frame(
+                                            width: isHovered ? 16 : (isActive ? 13 : 9),
+                                            height: isHovered ? 4 : 3
+                                        )
+                                        .animation(.easeInOut(duration: 0.14), value: isHovered)
+                                        .animation(.easeInOut(duration: 0.14), value: isActive)
+                                }
+                                .frame(width: 18, height: 10)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { hovering in
+                                withAnimation(.easeOut(duration: 0.12)) {
+                                    hoveredMarkerId = hovering ? marker.id : (hoveredMarkerId == marker.id ? nil : hoveredMarkerId)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 3)
+                }
+                .frame(maxHeight: 240)
+                .fixedSize(horizontal: true, vertical: true)
+
+                if markers.count > 1 {
+                    Button {
+                        let nextIdx = min(markers.count - 1, activeIndex + 1)
+                        onJumpTo(markers[nextIdx])
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(activeIndex < markers.count - 1 ? Color.secondary : Color.secondary.opacity(0.28))
+                            .frame(width: 18, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(activeIndex >= markers.count - 1)
+                    .help("Jump to next user prompt")
+                }
+            }
+            .padding(.horizontal, 3)
+            .padding(.vertical, 5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(isRailHovered ? 0.06 : 0.025))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(Color.primary.opacity(isRailHovered ? 0.12 : 0.05), lineWidth: 0.75)
+            )
+            .onHover { hovering in
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    isRailHovered = hovering
+                }
+            }
+        }
+        .padding(.trailing, 6)
+    }
+}
+
 // MARK: - Conversation Transcript Scroll View
 
 struct TranscriptScrollView: View {
     @ObservedObject var client: AnvilClient
     let showThinking: Bool
+    var scrollTargetEntryId: String? = nil
+    var highlightedEntryId: String? = nil
+    var onScrollTargetHandled: (() -> Void)? = nil
+
+    @State private var localHighlightedEntryId: String? = nil
+    @State private var activeMarkerId: String? = nil
 
     var body: some View {
         let blocks = TranscriptBlockBuilder.build(from: client.entries)
+        let userMarkers = UserTurnMarkerBuilder.build(from: client.entries)
+        let turnIndexByEntryId = Dictionary(uniqueKeysWithValues: userMarkers.map { ($0.id, $0.index) })
         let lastBlockId = blocks.last?.id
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    if client.entries.isEmpty && !client.isBusy {
-                        EmptyStateView(client: client) { quick in
-                            client.sendUserInput(quick)
-                        }
-                    }
+        let effectiveHighlightId = highlightedEntryId ?? localHighlightedEntryId
 
-                    ForEach(blocks) { block in
-                        switch block {
-                        case .entry(let entry):
-                            EntryRowView(
-                                entry: entry,
-                                showThinking: showThinking,
-                                canRewind: client.isConnected && !client.isBusy,
-                                onRewind: { includeMessage, restoreFiles in
-                                    client.rewindToMessage(
-                                        entry.id,
-                                        includeMessage: includeMessage,
-                                        restoreFiles: restoreFiles
+        ScrollViewReader { proxy in
+            ZStack(alignment: .trailing) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if client.entries.isEmpty && !client.isBusy {
+                            EmptyStateView(client: client) { quick in
+                                client.sendUserInput(quick)
+                            }
+                        }
+
+                        ForEach(blocks) { block in
+                            switch block {
+                            case .entry(let entry):
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if let turnIndex = turnIndexByEntryId[entry.id] {
+                                        UserTurnInlineMarkerView(
+                                            turnIndex: turnIndex,
+                                            timestamp: entry.timestamp
+                                        )
+                                    }
+
+                                    EntryRowView(
+                                        entry: entry,
+                                        showThinking: showThinking,
+                                        canRewind: client.isConnected && !client.isBusy,
+                                        onRewind: { includeMessage, restoreFiles in
+                                            client.rewindToMessage(
+                                                entry.id,
+                                                includeMessage: includeMessage,
+                                                restoreFiles: restoreFiles
+                                            )
+                                        }
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                            .stroke(
+                                                effectiveHighlightId == entry.id ? Color.accentColor : Color.clear,
+                                                lineWidth: 2
+                                            )
+                                            .animation(.easeInOut(duration: 0.25), value: effectiveHighlightId)
                                     )
                                 }
-                            )
-                            .id(block.id)
-                        case .toolGroup(_, let tools):
-                            ActivityGroupCardView(tools: tools)
                                 .id(block.id)
+                            case .toolGroup(_, let tools):
+                                ActivityGroupCardView(tools: tools)
+                                    .id(block.id)
+                            }
+                        }
+
+                        if client.isBusy {
+                            LiveStreamView(
+                                streamState: client.streamState,
+                                showThinking: showThinking,
+                                onTextDelta: {
+                                    proxy.scrollTo("live-stream", anchor: .bottom)
+                                }
+                            )
+                            .id("live-stream")
+                        }
+
+                        if let permReq = client.pendingPermission {
+                            InlinePermissionCardView(request: permReq, client: client)
+                                .id("inline-permission")
                         }
                     }
-
-                    if client.isBusy {
-                        LiveStreamView(
-                            streamState: client.streamState,
-                            showThinking: showThinking,
-                            onTextDelta: {
-                                proxy.scrollTo("live-stream", anchor: .bottom)
-                            }
-                        )
-                        .id("live-stream")
-                    }
-
-                    if let permReq = client.pendingPermission {
-                        InlinePermissionCardView(request: permReq, client: client)
-                            .id("inline-permission")
-                    }
+                    .padding(.leading, 16)
+                    .padding(.vertical, 16)
+                    .padding(.trailing, userMarkers.isEmpty ? 16 : 32)
                 }
-                .padding(16)
+
+                if !userMarkers.isEmpty {
+                    UserTurnNavigatorRail(
+                        markers: userMarkers,
+                        activeMarkerId: $activeMarkerId,
+                        onJumpTo: { marker in
+                            activeMarkerId = marker.id
+                            localHighlightedEntryId = marker.id
+                            withAnimation(.easeInOut(duration: 0.22)) {
+                                proxy.scrollTo(marker.id, anchor: .top)
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                if localHighlightedEntryId == marker.id {
+                                    localHighlightedEntryId = nil
+                                }
+                            }
+                        }
+                    )
+                }
             }
             .onChange(of: client.sessionId) { _, _ in
+                activeMarkerId = userMarkers.last?.id
                 // Snap immediately to bottom on session switch without animation overhead
                 if let target = lastBlockId {
                     proxy.scrollTo(target, anchor: .bottom)
                 }
             }
             .onChange(of: lastBlockId) { _, newLast in
+                activeMarkerId = userMarkers.last?.id
                 if let target = newLast {
                     proxy.scrollTo(target, anchor: .bottom)
                 }
@@ -119,6 +402,16 @@ struct TranscriptScrollView: View {
                         proxy.scrollTo("inline-permission", anchor: .bottom)
                     }
                 }
+            }
+            .onChange(of: scrollTargetEntryId) { _, targetId in
+                guard let targetId, !targetId.isEmpty else { return }
+                if turnIndexByEntryId[targetId] != nil {
+                    activeMarkerId = targetId
+                }
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    proxy.scrollTo(targetId, anchor: .center)
+                }
+                onScrollTargetHandled?()
             }
         }
     }
@@ -394,6 +687,8 @@ private struct MarkdownContentView: View {
                 switch segment {
                 case .prose(let prose):
                     Text(MarkdownRenderCache.rendered(prose))
+                        .font(AnvilFont.prose)
+                        .lineSpacing(AnvilFont.proseLineSpacing)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 case .codeBlock(let lang, let code):
@@ -591,13 +886,19 @@ struct EntryRowView: View {
                 }
                 if !entry.text.isEmpty {
                     Text(entry.text)
+                        .font(AnvilFont.prose)
+                        .lineSpacing(AnvilFont.proseLineSpacing)
                         .textSelection(.enabled)
                 }
             }
-            .padding(10)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.blue.opacity(0.06))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .background(Color.accentColor.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(Color.accentColor.opacity(0.16), lineWidth: 0.75)
+            )
             .onHover { hovering in isHovered = hovering }
 
         case .assistant(let model, let thinking):
@@ -624,10 +925,14 @@ struct EntryRowView: View {
                     MarkdownContentView(text: entry.text)
                 }
             }
-            .padding(10)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .background(Color.primary.opacity(0.035))
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(Color.primary.opacity(0.07), lineWidth: 0.75)
+            )
             .onHover { hovering in isHovered = hovering }
 
         case .tool(let tool):
@@ -638,9 +943,10 @@ struct EntryRowView: View {
                 Image(systemName: level == "error" ? "xmark.circle.fill" : (level == "warn" ? "exclamationmark.triangle.fill" : "info.circle"))
                     .foregroundStyle(level == "error" ? Color.red : (level == "warn" ? Color.orange : Color.secondary))
                 Text(entry.text)
-                    .font(.caption.monospaced())
+                    .font(AnvilFont.secondaryUI)
+                    .lineSpacing(2)
                     .textSelection(.enabled)
-                    .foregroundStyle(level == "error" ? Color.red : Color.primary)
+                    .foregroundStyle(level == "error" ? Color.red : Color(nsColor: .labelColor))
                 Spacer(minLength: 6)
                 HStack(spacing: 6) {
                     hoverTimestampLabel
@@ -654,10 +960,10 @@ struct EntryRowView: View {
                     }
                 }
             }
-            .padding(8)
+            .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.secondary.opacity(0.08))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             .onHover { hovering in isHovered = hovering }
         }
     }
@@ -736,7 +1042,8 @@ struct CollapsibleThinkingBox: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
                             Text(thinking)
-                                .font(.caption2.monospaced())
+                                .font(AnvilFont.secondaryUI)
+                                .lineSpacing(3)
                                 .foregroundStyle(Color.secondary)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -837,14 +1144,14 @@ struct ActivityGroupCardView: View {
                         .font(.caption2)
                         .foregroundStyle(Color.secondary)
                     Text(summaryTitle)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(Color.primary.opacity(0.9))
+                        .font(AnvilFont.secondaryUIMedium)
+                        .foregroundStyle(Color(nsColor: .labelColor).opacity(0.9))
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 6)
                     if totalDurationMs > 0 {
                         Text(TurnLatencyStats.formatMs(totalDurationMs))
-                            .font(.caption2.monospaced())
+                            .font(AnvilFont.tabularCaption)
                             .foregroundStyle(Color.secondary)
                     }
                     Text(isExpanded ? "Hide" : "Details")
@@ -1069,9 +1376,10 @@ struct LiveStreamView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
+                WorkingHourglassView(size: 16, sandColor: Color.accentColor, frameColor: Color.secondary)
                 Text(statusLabel)
-                    .font(.caption).bold().foregroundStyle(.cyan)
+                    .font(AnvilFont.secondaryUIMedium)
+                    .foregroundStyle(Color.accentColor)
                 Spacer()
                 TimelineView(.periodic(from: .now, by: 0.25)) { context in
                     let liveMs = streamState.turnStartedAt.map {
@@ -1089,7 +1397,7 @@ struct LiveStreamView: View {
                         Text(TurnLatencyStats.formatMs(max(liveMs, streamState.elapsedMs)))
                             .foregroundStyle(Color.secondary)
                     }
-                    .font(.caption2.monospaced())
+                    .font(AnvilFont.tabularCaption)
                 }
             }
             if showThinking, !streamState.thinking.isEmpty {
@@ -1103,6 +1411,8 @@ struct LiveStreamView: View {
             }
             if !streamState.text.isEmpty {
                 Text(streamState.text)
+                    .font(AnvilFont.prose)
+                    .lineSpacing(AnvilFont.proseLineSpacing)
                     .textSelection(.enabled)
             }
             if !streamState.runningTools.isEmpty {
@@ -1254,7 +1564,7 @@ struct TaskPlanCardView: View {
                 .frame(maxHeight: 148)
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color.primary.opacity(0.02))
         .onChange(of: steps.count) { oldCount, newCount in
             if oldCount == 0 && newCount > 0 {
                 isExpanded = true
@@ -1327,10 +1637,10 @@ struct StatuslineBar: View {
                 .foregroundStyle(client.nativeRustActive ? Color.green : Color.secondary)
                 .bold()
         }
-        .font(.caption.monospaced())
+        .font(AnvilFont.tabularCaption)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color.primary.opacity(0.02))
     }
 }
 

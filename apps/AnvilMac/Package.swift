@@ -9,9 +9,15 @@ let package = Package(
     products: [
         .executable(name: "AnvilMac", targets: ["AnvilMac"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.12.0")
+    ],
     targets: [
         .executableTarget(
             name: "AnvilMac",
+            dependencies: [
+                .product(name: "SwiftTerm", package: "SwiftTerm")
+            ],
             path: "Sources/AnvilMac"
         ),
         .testTarget(

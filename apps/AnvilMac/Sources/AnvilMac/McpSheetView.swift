@@ -214,7 +214,7 @@ struct McpSheetView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(Color.primary.opacity(0.02))
         }
     }
 
@@ -380,12 +380,7 @@ struct McpSheetView: View {
                 }
             }
         }
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
-        )
+        .anvilGlassCard(cornerRadius: 10)
     }
 
     // MARK: - JSON Config Editor + Dry-Run Test Panel

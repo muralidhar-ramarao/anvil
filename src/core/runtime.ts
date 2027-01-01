@@ -75,6 +75,7 @@ export interface RuntimeOptions {
   prompter?: PermissionPrompter;
   skipMcp?: boolean;
   trustWorkspace?: boolean;
+  /** Defer persisting empty new sessions to disk until the first message is submitted. */
   lazySession?: boolean;
 }
 

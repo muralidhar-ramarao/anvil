@@ -1,120 +1,233 @@
+import AppKit
 import SwiftUI
 
-// MARK: - Column 1: Projects Sidebar
+// MARK: - Unified Left Liquid Glass Segment (Projects | Sessions)
+
+struct GlassLeftSegmentView: View {
+    @ObservedObject var client: AnvilClient
+    @Binding var searchQuery: String
+    @Binding var projectsSubWidth: CGFloat
+    let totalWidth: CGFloat
+    let onOpenSettings: () -> Void
+
+    @State private var dragStartSubWidth: CGFloat? = nil
+    @State private var dividerHovered: Bool = false
+
+    var body: some View {
+        let clampedProjectsWidth = AnvilLayoutMetrics.clampProjectsSubWidth(
+            projectsSubWidth,
+            totalLeftWidth: totalWidth
+        )
+
+        AnvilGlassSegment {
+            HStack(spacing: 0) {
+                ProjectsSidebarView(
+                    client: client,
+                    onOpenSettings: onOpenSettings
+                )
+                .frame(width: clampedProjectsWidth)
+
+                // Hairline internal vertical split between Projects and Sessions
+                ZStack {
+                    Rectangle()
+                        .fill(Color.primary.opacity(dividerHovered ? 0.18 : 0.08))
+                        .frame(width: 1)
+                }
+                .frame(width: 7)
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    dividerHovered = hovering
+                    if hovering {
+                        NSCursor.resizeLeftRight.push()
+                    } else if dragStartSubWidth == nil {
+                        NSCursor.pop()
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { value in
+                            if dragStartSubWidth == nil {
+                                dragStartSubWidth = clampedProjectsWidth
+                            }
+                            let proposed = (dragStartSubWidth ?? clampedProjectsWidth) + value.translation.width
+                            projectsSubWidth = AnvilLayoutMetrics.clampProjectsSubWidth(
+                                proposed,
+                                totalLeftWidth: totalWidth
+                            )
+                        }
+                        .onEnded { _ in
+                            dragStartSubWidth = nil
+                            if !dividerHovered {
+                                NSCursor.pop()
+                            }
+                        }
+                )
+                .onTapGesture(count: 2) {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        projectsSubWidth = AnvilLayoutMetrics.defaultProjectsSubWidth
+                    }
+                }
+
+                SessionsColumnView(
+                    client: client,
+                    searchQuery: $searchQuery
+                )
+                .frame(maxWidth: .infinity)
+            }
+        }
+    }
+}
+
+// MARK: - Left Sub-Column: Opened Projects + Bottom Settings
 
 struct ProjectsSidebarView: View {
     @ObservedObject var client: AnvilClient
+    let onOpenSettings: () -> Void
+
+    @State private var hoveredProjectPath: String? = nil
+    @State private var settingsHovered: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 6) {
                 Text("Projects")
-                    .font(.headline)
+                    .font(AnvilFont.panelTitle)
+                    .foregroundStyle(Color(nsColor: .labelColor))
                 Spacer()
                 Button {
                     client.addProjectFolder()
                 } label: {
                     Image(systemName: "folder.badge.plus")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
                 .help("Add Project Folder (⇧⌘O)")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
 
-            Divider()
+            Divider().opacity(0.45)
 
-            List {
-                ForEach(client.projects) { project in
-                    let isSelected = project.path == client.workspacePath
-                    Button {
-                        client.selectProject(project)
-                    } label: {
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: isSelected ? "folder.fill" : "folder")
-                                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                                .padding(.top, 2)
+            ScrollView {
+                LazyVStack(spacing: 3) {
+                    ForEach(client.projects) { project in
+                        let isSelected = project.path == client.workspacePath
+                        let isHovered = hoveredProjectPath == project.path
+                        Button {
+                            client.selectProject(project)
+                        } label: {
+                            HStack(alignment: .top, spacing: 7) {
+                                Image(systemName: isSelected ? "folder.fill" : "folder")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                                    .padding(.top, 2)
 
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 4) {
-                                    Text(project.name)
-                                        .font(.callout)
-                                        .fontWeight(isSelected ? .semibold : .regular)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 4)
-                                    if isSelected {
-                                        Circle()
-                                            .fill(client.isConnected ? Color.green : Color.orange)
-                                            .frame(width: 6, height: 6)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 4) {
+                                        Text(project.name)
+                                            .font(AnvilFont.bodyUI)
+                                            .fontWeight(isSelected ? .semibold : .regular)
+                                            .foregroundStyle(isSelected ? Color(nsColor: .labelColor) : Color.secondary)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 2)
+                                        if isSelected {
+                                            Circle()
+                                                .fill(client.isConnected ? Color.green : Color.orange)
+                                                .frame(width: 6, height: 6)
+                                        }
+                                    }
+
+                                    if isSelected, let branch = client.gitBranch {
+                                        Label(branch, systemImage: "arrow.triangle.branch")
+                                            .font(AnvilFont.captionUI)
+                                            .foregroundStyle(Color.purple.opacity(0.9))
+                                            .lineLimit(1)
+                                    } else {
+                                        Text(project.displayPath)
+                                            .font(AnvilFont.captionUI)
+                                            .foregroundStyle(Color.secondary.opacity(0.8))
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
                                     }
                                 }
-                                Text(project.displayPath)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-
-                                if isSelected, let branch = client.gitBranch {
-                                    Label(branch, systemImage: "arrow.triangle.branch")
-                                        .font(.caption2)
-                                        .foregroundStyle(.purple)
-                                        .lineLimit(1)
-                                        .padding(.top, 1)
+                            }
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(
+                                        isSelected
+                                            ? Color.accentColor.opacity(0.15)
+                                            : (isHovered ? Color.primary.opacity(0.05) : Color.clear)
+                                    )
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { hovering in
+                            hoveredProjectPath = hovering ? project.path : (hoveredProjectPath == project.path ? nil : hoveredProjectPath)
+                        }
+                        .help(project.displayPath)
+                        .contextMenu {
+                            Button("Reveal in Finder") {
+                                client.revealProjectInFinder(project)
+                            }
+                            if client.projects.count > 1 {
+                                Divider()
+                                Button("Remove from Projects", role: .destructive) {
+                                    client.removeProject(project)
                                 }
                             }
                         }
-                        .padding(.vertical, 4)
-                        .padding(.horizontal, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
-                    .contextMenu {
-                        Button("Reveal in Finder") {
-                            client.revealProjectInFinder(project)
-                        }
-                        if client.projects.count > 1 {
-                            Divider()
-                            Button("Remove from Projects", role: .destructive) {
-                                client.removeProject(project)
-                            }
-                        }
                     }
                 }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 6)
             }
-            .listStyle(.sidebar)
 
-            Divider()
+            Divider().opacity(0.45)
 
+            // Bottom pinned Settings button in the leftmost glass column
             Button {
-                client.addProjectFolder()
+                onOpenSettings()
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus.circle")
-                    Text("Add Project…")
+                HStack(spacing: 7) {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(settingsHovered ? Color(nsColor: .labelColor) : Color.secondary)
+                    Text("Settings")
+                        .font(AnvilFont.secondaryUIMedium)
+                        .foregroundStyle(settingsHovered ? Color(nsColor: .labelColor) : Color.secondary)
                     Spacer()
+                    Text("⌘,")
+                        .font(AnvilFont.badge)
+                        .foregroundStyle(Color.secondary.opacity(0.7))
                 }
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 10)
                 .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(settingsHovered ? Color.primary.opacity(0.07) : Color.clear)
+                )
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .padding(6)
+            .onHover { hovering in settingsHovered = hovering }
+            .help("Open Anvil Settings (⌘,)")
         }
     }
 }
 
-// MARK: - Column 2: Per-Project Sessions Column
+// MARK: - Right Sub-Column (inside Glass Left): Per-Project Sessions Tree
 
 struct SessionsColumnView: View {
     @ObservedObject var client: AnvilClient
-    @State private var searchQuery: String = ""
+    @Binding var searchQuery: String
     @State private var expandedSessionIds: Set<String> = []
     @State private var seenSubSessionIds: Set<String> = []
 
@@ -152,91 +265,68 @@ struct SessionsColumnView: View {
     var body: some View {
         let nodes = sessionTree
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(activeProjectName)
-                            .font(.headline)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Sessions")
+                        .font(AnvilFont.panelTitle)
+                        .foregroundStyle(Color(nsColor: .labelColor))
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text("\(totalTopLevelCount) in \(activeProjectName)")
+                            .font(AnvilFont.captionUI)
+                            .foregroundStyle(Color.secondary)
                             .lineLimit(1)
-                        HStack(spacing: 5) {
-                            Text("\(totalTopLevelCount) session\(totalTopLevelCount == 1 ? "" : "s")")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            if !effectiveRunningIds.isEmpty {
-                                HStack(spacing: 3) {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                        .scaleEffect(0.65)
-                                        .frame(width: 10, height: 10)
-                                    Text("\(effectiveRunningIds.count) active")
-                                        .font(.system(size: 10, weight: .medium))
-                                        .foregroundStyle(Color.accentColor)
-                                }
+                        if !effectiveRunningIds.isEmpty {
+                            HStack(spacing: 3) {
+                                WorkingHourglassView(size: 11)
+                                Text("\(effectiveRunningIds.count)")
+                                    .font(AnvilFont.tabularSmall)
+                                    .foregroundStyle(Color.accentColor)
                             }
                         }
                     }
-                    Spacer()
-                    Button {
-                        client.switchSession(nil)
-                    } label: {
-                        Label("New", systemImage: "square.and.pencil")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(!client.isConnected || client.isBusy)
-                    .help("Create a new session in \(activeProjectName) (⌘N)")
                 }
-
-                if client.sessions.count > 3 {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        TextField("Filter sessions…", text: $searchQuery)
-                            .textFieldStyle(.plain)
-                            .font(.caption)
-                        if !searchQuery.isEmpty {
-                            Button {
-                                searchQuery = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(Color(nsColor: .textBackgroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color.secondary.opacity(0.22), lineWidth: 1)
-                    )
+                Spacer(minLength: 4)
+                Button {
+                    client.switchSession(nil)
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(client.isConnected && !client.isBusy ? Color.accentColor : Color.secondary.opacity(0.45))
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.accentColor.opacity(client.isConnected && !client.isBusy ? 0.13 : 0.04))
+                        )
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .disabled(!client.isConnected || client.isBusy)
+                .help("New Session in \(activeProjectName) (⌘N)")
             }
-            .padding(10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
 
-            Divider()
+            Divider().opacity(0.45)
 
             if nodes.isEmpty {
                 VStack(spacing: 10) {
                     Spacer()
                     Image(systemName: "bubble.left.and.bubble.right")
-                        .font(.system(size: 28))
-                        .foregroundStyle(.secondary.opacity(0.6))
+                        .font(.system(size: 26))
+                        .foregroundStyle(Color.secondary.opacity(0.5))
                     Text(client.sessions.isEmpty ? "No sessions yet" : "No matching sessions")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .font(AnvilFont.bodyUI)
+                        .foregroundStyle(Color.secondary)
                     if client.sessions.isEmpty {
                         Button {
                             client.switchSession(nil)
                         } label: {
                             Label("New Session", systemImage: "plus.bubble")
+                                .font(AnvilFont.secondaryUIMedium)
                         }
                         .buttonStyle(.bordered)
+                        .controlSize(.small)
                         .disabled(!client.isConnected)
                     }
                     Spacer()
@@ -244,34 +334,35 @@ struct SessionsColumnView: View {
                 .padding()
                 .frame(maxWidth: .infinity)
             } else {
-                List {
-                    ForEach(nodes) { node in
-                        SessionTreeRowView(
-                            node: node,
-                            client: client,
-                            isExpanded: expandedSessionIds.contains(node.parent.id)
-                                || !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty,
-                            onToggleExpand: {
-                                withAnimation(.easeInOut(duration: 0.14)) {
-                                    if expandedSessionIds.contains(node.parent.id) {
-                                        expandedSessionIds.remove(node.parent.id)
-                                    } else {
-                                        expandedSessionIds.insert(node.parent.id)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(nodes) { node in
+                            SessionTreeRowView(
+                                node: node,
+                                client: client,
+                                isExpanded: expandedSessionIds.contains(node.parent.id)
+                                    || !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty,
+                                onToggleExpand: {
+                                    withAnimation(.easeInOut(duration: 0.14)) {
+                                        if expandedSessionIds.contains(node.parent.id) {
+                                            expandedSessionIds.remove(node.parent.id)
+                                        } else {
+                                            expandedSessionIds.insert(node.parent.id)
+                                        }
                                     }
+                                },
+                                relativeDate: { date in
+                                    Self.relativeDateFormatter.localizedString(for: date, relativeTo: Date())
+                                },
+                                contextMenuBuilder: { session in
+                                    AnyView(sessionContextMenu(for: session))
                                 }
-                            },
-                            relativeDate: { date in
-                                Self.relativeDateFormatter.localizedString(for: date, relativeTo: Date())
-                            },
-                            contextMenuBuilder: { session in
-                                AnyView(sessionContextMenu(for: session))
-                            }
-                        )
-                        .listRowInsets(EdgeInsets(top: 1, leading: 6, bottom: 1, trailing: 6))
-                        .listRowSeparator(.hidden)
+                            )
+                        }
                     }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 6)
                 }
-                .listStyle(.plain)
             }
         }
         .onChange(of: client.runningSessionIds) { _, running in
@@ -379,10 +470,7 @@ private struct SessionTreeRowView: View {
                         .frame(width: 13, height: 13)
                         .help("Waiting for permission approval")
                 } else if isWorking {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .scaleEffect(0.72)
-                        .frame(width: 13, height: 13)
+                    WorkingHourglassView(size: 13)
                         .help("Session is actively working")
                 }
 
@@ -392,7 +480,7 @@ private struct SessionTreeRowView: View {
                     }
                 } label: {
                     Text(session.title)
-                        .font(.callout)
+                        .font(AnvilFont.bodyUI)
                         .fontWeight((isActive || isWorking || needsAttention) ? .medium : .regular)
                         .foregroundStyle((isActive || isWorking || needsAttention) ? Color(nsColor: .labelColor) : Color.secondary)
                         .lineLimit(1)
@@ -457,10 +545,7 @@ private struct SessionTreeRowView: View {
                                     .frame(width: 12, height: 12)
                                     .help("Subagent is waiting for your permission approval — click to open")
                             } else if sub.isRunning {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                    .scaleEffect(0.68)
-                                    .frame(width: 12, height: 12)
+                                WorkingHourglassView(size: 12)
                                     .help("Subagent is actively working")
                             }
 
@@ -470,7 +555,7 @@ private struct SessionTreeRowView: View {
                                 }
                             } label: {
                                 Text(subTitle)
-                                    .font(.callout)
+                                    .font(AnvilFont.secondaryUI)
                                     .fontWeight((subActive || sub.isRunning || sub.needsPermission) ? .medium : .regular)
                                     .foregroundStyle((subActive || sub.isRunning || sub.needsPermission) ? Color(nsColor: .labelColor) : Color.secondary)
                                     .lineLimit(1)

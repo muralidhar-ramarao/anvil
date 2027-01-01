@@ -65,6 +65,7 @@ export class SessionStore {
       parentSessionId?: string;
       title?: string;
       isSubagent?: boolean;
+      /** When true, keeps the empty session in memory until the first message is added. */
       lazy?: boolean;
     }
   ) {
@@ -202,6 +203,7 @@ export class SessionStore {
 
   private ensurePersisted(): void {
     if (this.persistedToDisk) return;
+    // Sync metadata node with latest title/model/agent before first flush
     for (const id of this.orderedIds) {
       const node = this.nodes.get(id);
       if (node?.type === "metadata") {
